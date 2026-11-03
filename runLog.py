@@ -29,7 +29,8 @@ class RunLog:
     def record(self, sim, G) -> None:  # Called by the solver when a training episode has ended. sim still holds that episode
         now = datetime.now()
         outcome = get_outcome(sim)
-        terminalReward = sim.reward(1, outcome["collision"], outcome["closest_distance"], True)
+        missDistance = sim.get_miss_distance() if hasattr(sim, "get_miss_distance") else outcome["closest_distance"]  # As in the reward
+        terminalReward = sim.reward(1, outcome["collision"], missDistance, True)
         row = {"episode": len(self.rows), "start_seed": getattr(sim, "startSeed", None), "reward": round(float(G), 4),
                "log_likelihood": round(float(G - terminalReward), 4),  # Sum of log p. The reward leaves out the last action's p
                **outcome, "actions": len(sim.get_state()), "seconds": round((now - self.lastEpisodeEnd).total_seconds(), 2),

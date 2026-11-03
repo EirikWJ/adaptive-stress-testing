@@ -33,10 +33,11 @@ def randomPath(verbose = True):  # One episode with random actions on Brage's si
         SBC.plot()
     return SBC.is_failure_episode()
 
-if len(sys.argv) > 1:
-    main_cli()
-else:
-    run()  # Defaults: MCTS, 500 iterations, MAR-AST level L0_open_water, fixed start
+if __name__ == "__main__":  # The EA's worker processes import this file again, and must not start a run
+    if len(sys.argv) > 1:
+        main_cli()
+    else:
+        run()  # Defaults: MCTS, 500 iterations, MAR-AST level L0_open_water, fixed start
 
 # main()
 

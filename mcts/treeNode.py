@@ -3,14 +3,15 @@ from typing import Dict
 
 class TreeNode:
 
-    def __init__(self, state):
+    def __init__(self, state, explorationCoefficient = None):  # explorationCoefficient: None reads it from parameters.json
         self.state = state
         self.timesVisited = 1  # Initiates only after visit so should be one
         self.childrenVisits : Dict[tuple, int] = {}  # ChildNodeState, nrOfVisits
         self.childrenEvaluations : Dict[tuple, tuple] = {}
-        with open("parameters.json") as f:
-            params = json.load(f)  # Pass out to main?
-        self.explorationCoefficient = params["exploration_coefficient"]
+        if explorationCoefficient is None:
+            with open("parameters.json") as f:
+                explorationCoefficient = json.load(f)["exploration_coefficient"]
+        self.explorationCoefficient = explorationCoefficient
     
     def visit_node(self):
         self.timesVisited += 1

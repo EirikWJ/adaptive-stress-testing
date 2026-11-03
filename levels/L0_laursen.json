@@ -1,0 +1,87 @@
+{
+    "_scenario": "L0 laursen: as close as we get to Laursen's EA-MAST (MS thesis 2024, GECCO '25 Companion) on MAR-AST. The open water map of L0, the own ship (his mA2) with SBMPC (his MPC case), one adversary steered as in MAST black-box: every action the solver's seed draws a desired speed and heading from normal distributions (his disturbance rules), and p is their density. Each value below is marked [Laursen] (his value), [scaled] (his value converted to our ships, see laursen.scale) or [ours] (not given by him, or impossible to copy). Run with: uv run python main.py --level L0_laursen --solver mcts --n 1000",
+    "own_route": [
+        [
+            5000,
+            4000
+        ],
+        [
+            5000,
+            10000
+        ]
+    ],
+    "_own_route": "[ours] Straight east, starting 4 km into the map so that adversary starts all around the own ship (up to 140 x 25 = 3500 m away) are on the map",
+    "map": "open_water_10km.gpkg",
+    "time_step": 5,
+    "engine_step_count": 10,
+    "_max_sim_time": "[scaled] His t_end = 100 s, times the length scale 25 over the speed ratio (our ship 4.5 m/s, his ferry about 2 m/s, read off his speed plots): 100 x 25 / 2.25 = about 1100 s",
+    "max_sim_time": 1100,
+    "desired_speed": 4.5,
+    "initial_forward_speed": 4.5,
+    "own_colav": "sbmpc",
+    "own_heading_gains": {
+        "kp": 1.5,
+        "kd": 66,
+        "ki": 0.005
+    },
+    "adversary_heading_gains": {
+        "kp": 1.5,
+        "kd": 75,
+        "ki": 0.005
+    },
+    "adversary_mode": "laursen",
+    "_action_period": "[ours] How often MAST draws new disturbances is not given. 30 s gives at most 37 actions in 1100 s",
+    "action_period": 30,
+    "max_heading_offset_deg": 30,
+    "transition_model": "gaussian",
+    "heading_offset_sigma_deg": 15,
+    "_laursen": "start: the adversary's start in Laursen's frame and units, as his genotype s = [N, E, H]: the own ship starts at (0, 0) and goes 'north' (here: along its first route leg, so east on this map), 'east' is to its right, heading in rad with 0 = 'north'. Lengths are multiplied by scale in the map. [Laursen] The default start is his fixed start in experiment 1: N = 100, E = 100, H = 3pi/2 (ahead and to the right, heading across the own ship's path). disturbance: his genotype d = [speed mean, speed std, heading mean, heading std], m/s and rad, heading in his frame. [Laursen] The default is his fixed d in experiment 2: N(2, 2) and N(pi, 1). Speeds are not scaled: they are physical. A negative drawn speed stops the adversary, since MAR-AST's ships cannot reverse. min_std: [ours] he sets a negative std to 0, which has no density, so a std below this counts as this",
+    "laursen": {
+        "_scale": "[scaled] Lengths in his frame x 25, so his minimum start distance 80 m becomes 2000 m (our min_start_distance in the other levels) and his initial 100-140 m becomes 2500-3500 m",
+        "scale": 25,
+        "start": {
+            "north": 100,
+            "east": 100,
+            "heading": 4.71238898
+        },
+        "disturbance": {
+            "speed_mean": 2.0,
+            "speed_std": 2.0,
+            "heading_mean": 3.14159265,
+            "heading_std": 1.0
+        },
+        "_min_start_distance": "[Laursen] 80 m in his units. He writes that the coordinate genes are kept in [80, inf], which we read as distance >= 80 m, since his own results have negative coordinates",
+        "min_start_distance": 80,
+        "land_clearance": 100,
+        "min_std": 0.01
+    },
+    "_mcts": "[Laursen] His AST hyperparameters (thesis table 3.3.3): tree expansion coefficient k = 10, exponent alpha = 0.7, exploration c = 1, 1000 episodes (--n 1000)",
+    "mcts": {
+        "expansion_coefficient": 10,
+        "expansion_exponentioal": 0.7,
+        "exploration_coefficient": 1
+    },
+    "_reward": "[Laursen] R_E = 10000 at a collision, -d at the end otherwise with d the distance between the ships at the end (not the closest during the episode), log p otherwise. The episode ends at a collision, when a ship stops (grounding, leaving the map, hitting a swimmer) or at max_sim_time, never because the ships have passed (pass_margin null)",
+    "collision_distance": 50,
+    "_collision_distance": "[ours] His collision is mA2 inside the adversary's 'true region of collision', which is not described. We use our 50 m between the ship centres",
+    "interpolate_closest_distance": true,
+    "collision_reward": 10000,
+    "miss_distance": "final",
+    "miss_distance_scale": 1,
+    "pass_margin": null,
+    "swimmers": {
+        "count": 0,
+        "first_seed": 42,
+        "route_fraction": 0.5,
+        "start_radius": 500,
+        "speed": 1.0,
+        "heading_change_sigma_deg": 10,
+        "length": 2,
+        "width": 1
+    },
+    "_environment": "Wave, wind and current are off so that an action trace always replays to the same outcome",
+    "include_wave": false,
+    "include_wind": false,
+    "include_current": false,
+    "env_seed": 0
+}

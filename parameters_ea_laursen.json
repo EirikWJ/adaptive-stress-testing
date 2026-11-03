@@ -1,0 +1,38 @@
+{
+    "_about": "The GA of Laursen's EA-MAST (MS thesis 2024 sec. 3.3 and tables 3.3.1-3.3.2, GECCO '25 Companion table 1), run by ea/eaController.py on levels/L0_laursen.json. Each value is marked [Laursen] (his value) or [ours] (not given by him, or a choice where his text can be read more than one way). Gene units are his: m/s, rad and m in his frame (see laursen in the level file)",
+    "_population_size": "[Laursen] mu = lambda = 10: every population has exactly 10 individuals",
+    "population_size": 10,
+    "_generations": "[Laursen] 20 iterations of evaluation -> selection -> crossover -> mutation -> replacement. [ours] The population left after the last replacement is evaluated once more, since he reports the fittest individual after termination: 21 populations, 210 evaluations",
+    "generations": 20,
+    "_fitness_top_episodes": "[Laursen] F = sum of the scores of the 10 highest-scoring MCTS episodes. [ours] An episode's score is its total reward G (he writes the root state's q-value)",
+    "fitness_top_episodes": 10,
+    "_mcts_episodes": "[Laursen] Episodes per MCTS run, i.e. per fitness evaluation",
+    "mcts_episodes": 1000,
+    "_tournament_size": "[Laursen] Strict tournament: k distinct individuals at random, the fittest is a parent",
+    "tournament_size": 3,
+    "_crossover_rate": "[Laursen] Uniform crossover, applied to every pair: each gene comes from either parent with probability 0.5, the second child gets the other",
+    "crossover_rate": 1.0,
+    "_mutation_rate": "[Laursen] Each gene is mutated with this probability, by adding N(0, sigma)",
+    "mutation_rate": 0.1,
+    "_mutation_sigma": "[Laursen] disturbance: all four d genes. coordinate: N and E (his metres). heading: H. 1/4 pi in his table",
+    "mutation_sigma": {
+        "disturbance": 1.0,
+        "coordinate": 8.0,
+        "heading": 0.78539816
+    },
+    "_init": "[Laursen] d: means from U[mean_low, mean_high], standard deviations from U[std_low, std_high]. s: distance from the own ship from U[distance_low, distance_high], a uniform direction, and heading back towards the own ship",
+    "init": {
+        "mean_low": -6.0,
+        "mean_high": 6.0,
+        "std_low": 1.0,
+        "std_high": 6.0,
+        "distance_low": 100.0,
+        "distance_high": 140.0
+    },
+    "_bounds": "[Laursen] speed mean in [-6, 6] m/s, standard deviations >= 0 (a negative one becomes 0), start distance >= 80 m (his '[80, inf]', read as a distance since his own results have negative coordinates). [ours] Headings (heading mean and H) are wrapped to [0, 2pi) instead of clipped, at initialisation and after mutation: the same direction, and no heading gets stuck at 0 or 2pi. [ours] A start outside the map (he had none) is moved towards the own ship until it is inside, but never closer than the minimum distance",
+    "bounds": {
+        "speed_mean_low": -6.0,
+        "speed_mean_high": 6.0,
+        "min_start_distance": 80.0
+    }
+}

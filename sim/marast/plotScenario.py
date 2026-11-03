@@ -4,7 +4,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from sim.marast.marastPath import REPO_ROOT
-from sim.marast.scenario import build_swimmers, get_map_file, get_start_area_center, has_fixed_start, load_route, sample_free_start
+from sim.marast.scenario import (build_swimmers, get_laursen_start, get_map_file, get_start_area_center, has_fixed_start,
+                                 load_route, sample_free_start)
 from sim.marastInterface import SWIMMER_COLORS
 
 from simulator.ship_in_transit.sub_systems.obstacle import PolygonObstacle
@@ -48,6 +49,22 @@ def plot_free_starts(ax, params, land_gdf, ownRoute, numberOfStarts):
     radius = freeParams["start_radius"]
     return np.array([[center_north - radius, center_east - radius], [center_north + radius, center_east + radius]])  # For the zoom
 
+def plot_laursen_start(ax, params, land_gdf, ownRoute):
+    # Laursen's fixed start with an arrow for the heading, and his minimum start distance around the own ship
+    laursenParams = params["laursen"]
+    north, east, yaw = get_laursen_start(laursenParams, PolygonObstacle(get_polygon_from_gdf(land_gdf)), ownRoute)
+    arrowLength = 600
+    ax.scatter(east, north, color="tab:red", marker="o", s=30, zorder=5)
+    ax.annotate("", xy=(east + arrowLength*np.sin(yaw), north + arrowLength*np.cos(yaw)), xytext=(east, north),
+                arrowprops={"arrowstyle": "->", "color": "tab:red"}, zorder=5)
+    start = laursenParams["start"]
+    ax.scatter([], [], color="tab:red", marker="o", s=30,
+               label=f'Adversary start, Laursen ({start["north"]}, {start["east"]}, {round(start["heading"], 2)} rad) x {laursenParams["scale"]}')
+    minDistance = laursenParams["min_start_distance"]*laursenParams["scale"]
+    ax.add_patch(plt.Circle((ownRoute[0][1], ownRoute[0][0]), minDistance, color="tab:blue", alpha=0.12, linewidth=0))
+    ax.scatter([], [], color="tab:blue", alpha=0.25, marker="s", label=f'No adversary start within {minDistance} m of the own ship')
+    return np.array([[north - arrowLength, east - arrowLength], [north + arrowLength, east + arrowLength]])  # For the zoom
+
 def plot_scenario(parameterFile = "parameters_marast.json", zoomToRoutes = True, numberOfStarts = None) -> None:
     # numberOfStarts: how many free adversary starts to draw. Default 20 if randomised each episode, else 1
     with open(REPO_ROOT / parameterFile) as f:
@@ -63,11 +80,11 @@ def plot_scenario(parameterFile = "parameters_marast.json", zoomToRoutes = True,
     frame_gdf.boundary.plot(ax=ax, color="gray", linestyle="--", linewidth=1, zorder=1)
     ax.plot([], [], color="gray", linestyle="--", label="Map frame")
     routes = []
-    freeAdversary = params.get("adversary_mode", "route") == "free"
+    adversaryMode = params.get("adversary_mode", "route")
     shipStyles = (  # Wide solid line under a thin dashed one, so routes on top of each other are both visible
         ("Own ship", "own_route", "tab:blue", {"linewidth": 5, "alpha": 0.5}, (8, 4)),
         ("Adversary ship", "adversary_route", "tab:red", {"linewidth": 1.5, "linestyle": "--"}, (-14, -12)))
-    if freeAdversary:  # The free adversary has no route
+    if adversaryMode in ("free", "laursen"):  # These adversaries have no route
         shipStyles = shipStyles[:1]
     for name, key, color, lineStyle, labelOffset in shipStyles:
         route = load_route(params[key])  # Columns: north, east
@@ -80,8 +97,10 @@ def plot_scenario(parameterFile = "parameters_marast.json", zoomToRoutes = True,
         ax.scatter(east[-1], north[-1], color=color, marker="*", s=200, zorder=5)
         for i, (n, e) in enumerate(route):  # Waypoint numbers, 0 is the start
             ax.annotate(str(i), (e, n), textcoords="offset points", xytext=labelOffset, color=color, fontsize=9)
-    if freeAdversary:
+    if adversaryMode == "free":
         routes.append(plot_free_starts(ax, params, land_gdf, routes[0], numberOfStarts))
+    elif adversaryMode == "laursen":
+        routes.append(plot_laursen_start(ax, params, land_gdf, routes[0]))
     swimmerSteps = int(params["max_sim_time"]/params["time_step"]) + 1
     for i, swimmer in enumerate(build_swimmers(params)):  # A path only depends on its seed, so it can be drawn without simulating
         color = SWIMMER_COLORS[i % len(SWIMMER_COLORS)]

@@ -17,7 +17,9 @@ from sim.simpleBoatController import SimpleBoatController
 
 class MCTSController:
 
-    def __init__(self, steerable_start = None, simFactory = None, resultsDir = None, onEpisodeEnd = None) -> None:  # Currently using this one
+    def __init__(self, steerable_start = None, simFactory = None, resultsDir = None, onEpisodeEnd = None, mctsParams = None) -> None:  # Currently using this one
+        # mctsParams: expansion_coefficient (k), expansion_exponentioal (alpha) and exploration_coefficient (c).
+        # None, or a missing key: the value in parameters.json
         self.steerable_start = steerable_start
         self.resultsDir = resultsDir  # Folder for crashStates.json. None: the working directory
         self.onEpisodeEnd = onEpisodeEnd  # Called with (sim, G) after every iteration, while the sim still holds its episode
@@ -32,9 +34,10 @@ class MCTSController:
         self.bestState = None
         self.bestReward = -math.inf
         with open("parameters.json") as f:
-            params = json.load(f)  # Pass out to main?
+            params = {**json.load(f), **(mctsParams or {})}
         self.k = params["expansion_coefficient"]
         self.a = params["expansion_exponentioal"]
+        self.c = params["exploration_coefficient"]
         self.MCT : Dict[tuple, TreeNode] = {}
 
     def loop(self, numberOfLoops):  # Exploration to, creation and rollout form a leaf node in the Monte Carlo Tree
@@ -64,7 +67,7 @@ class MCTSController:
     def simulate(self):  # Three polict, expansion, rollout and backprop of a leaf node
         state = self.simIntefrace.get_state()
         if tuple(state) not in list(self.MCT.keys()):
-            simNode = TreeNode(state)
+            simNode = TreeNode(state, self.c)
             self.MCT[tuple(state)] = simNode
             return self.rollout()  # return self.multipleRollouts(50)  # return self.rollout()
         node = self.MCT[tuple(state)]

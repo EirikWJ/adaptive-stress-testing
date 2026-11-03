@@ -100,6 +100,41 @@ def sample_free_start(freeParams, startSeed, map_obj, ownRoute):
                      f'Lower land_clearance or min_start_distance, or move the start area')
 
 
+def get_route_bearing(route):  # Heading [rad] of the first route leg (0 = north, pi/2 = east)
+    (north_0, east_0), (north_1, east_1) = route[0], route[1]
+    return float(np.arctan2(east_1 - east_0, north_1 - north_0))
+
+
+def laursen_to_world(laursenParams, ownRoute, north, east, heading):
+    ''' Laursen's frame (EA-MAST): the own ship (his mA2) starts at (0, 0) and goes "north",
+        heading 0 = "north", pi/2 = "east", in his metres. Here "north" is the direction of the
+        own ship's first route leg and "east" is to its right, and lengths are multiplied by
+        scale. Returns (north, east, yaw) in the map.
+    '''
+    bearing = get_route_bearing(ownRoute)
+    scale = laursenParams["scale"]
+    forward = np.array([np.cos(bearing), np.sin(bearing)])  # (north, east) of the own ship's direction
+    right = np.array([-np.sin(bearing), np.cos(bearing)])
+    position = ownRoute[0] + scale*(north*forward + east*right)
+    return float(position[0]), float(position[1]), float(heading + bearing)
+
+
+def get_laursen_start(laursenParams, map_obj, ownRoute):
+    ''' The adversary's start (north, east, yaw) in the map, from laursen.start in Laursen's
+        frame and units (see laursen_to_world). Raises ValueError if it is closer than
+        min_start_distance (his units) to the own ship's start, or not on open water.
+    '''
+    start = laursenParams["start"]
+    if np.hypot(start["north"], start["east"]) < laursenParams["min_start_distance"]:
+        raise ValueError(f'The Laursen start ({start["north"]}, {start["east"]}) is closer than min_start_distance '
+                         f'{laursenParams["min_start_distance"]} to the own ship')
+    north, east, yaw = laursen_to_world(laursenParams, ownRoute, start["north"], start["east"], start["heading"])
+    if not is_on_open_water(map_obj, north, east, laursenParams["land_clearance"]):
+        raise ValueError(f'The Laursen start ({start["north"]}, {start["east"]}) is at ({north:.0f}, {east:.0f}) in the map, '
+                         f'which is on land, outside the map or closer than land_clearance to land')
+    return north, east, yaw
+
+
 def get_dummy_route(north, east, yaw):  # Two waypoints, the second so far away that it is never reached
     farAway = 1e6
     return np.array([[north, east], [north + farAway*np.cos(yaw), east + farAway*np.sin(yaw)]])
@@ -288,9 +323,13 @@ def build_two_ship_env(params):
         return ShipAsset(ship_model=model, info=info)
 
     ownRoute = load_route(params["own_route"])
-    if params.get("adversary_mode", "route") == "free":  # No route: random or fixed start, steered directly by the solver
+    adversaryMode = params.get("adversary_mode", "route")
+    if adversaryMode == "free":  # No route: random or fixed start, steered directly by the solver
         freeParams = params["free_adversary"]
         start = sample_free_start(freeParams, freeParams["start_seed"], map[0], ownRoute)
+        adversaryRoute = get_dummy_route(*start)
+    elif adversaryMode == "laursen":  # No route either: start from params["laursen"], steered by sampled speed and heading
+        start = get_laursen_start(params["laursen"], map[0], ownRoute)
         adversaryRoute = get_dummy_route(*start)
     else:
         adversaryRoute = load_route(params["adversary_route"])
@@ -300,7 +339,7 @@ def build_two_ship_env(params):
         # The adversary needs 'sbmpc' for the hook that injects the solver's heading offset, see adversaryShip.py
         build_asset(AdversaryShipModel, 'Adversary ship', adversaryRoute, params["adversary_heading_gains"], 'sbmpc'),
     ]
-    if params.get("adversary_mode", "route") == "free":
+    if adversaryMode in ("free", "laursen"):
         assets[1].ship_model.steer_freely()
     assets += [wrap_asset(swimmer) for swimmer in build_swimmers(params)]
     env = MultiShipEnv(

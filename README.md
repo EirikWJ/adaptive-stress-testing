@@ -34,6 +34,28 @@ An example of a random path without using MCTS.
 
 An example of the score of each simulation as it develops over time. First crash is found after 717 simulations.
 
+## Laursen's EA-MAST
+
+A replication, as close as the simulator allows, of the evolutionary AST of T. S. Laursen (MS thesis, NTNU 2024; Laursen and Mengshoel, GECCO '25 Companion): a genetic algorithm whose fitness is a full MCTS run. It has two parts:
+
+- **The level `L0_laursen`** (`levels/L0_laursen.json`): his MAST setup on MAR-AST. Every action, the solver's seed draws a desired speed and heading for the adversary from normal distributions (his *disturbance rules*), and p is their density. Reward 10000 at a collision, minus the distance between the ships at the end otherwise, and his MCTS settings (k = 10, alpha = 0.7, c = 1). The start and the rules are in his frame and units (the own ship starts at (0, 0) going "north"), with lengths x 25 for our larger ships.
+- **The GA** (`ea/`, settings in `parameters_ea_laursen.json`): his three genotypes, *d* (disturbance rules), *s* (start) and *z* (both), with population 10, 20 generations, tournament k = 3, uniform crossover, Gaussian mutation (rate 0.1) and generational replacement. Fitness: the sum of the 10 best episode rewards of an MCTS run with 1000 episodes.
+
+Every value in both files is marked as his, scaled from his, or ours (not given by him, or impossible to copy). The main things that cannot be copied: his ferry and Zeabuz's collision avoidance (we test MAR-AST's SBMPC, close to his MPC case), reversing (MAR-AST's ships cannot), and his collision region (we use 50 m between the ship centres).
+
+```
+uv run python main.py --level L0_laursen --solver mcts --n 1000       # One fitness evaluation: MCTS on the level's scenario
+uv run python main.py --evolve d                                      # The GA, genotype d (also s or z)
+uv run python main.py --evolve z --population 4 --generations 2 --n 20   # A quick test
+uv run python main.py --resume <run folder>                           # Continue a stopped GA after its last finished generation
+```
+
+An EA run takes 210 MCTS runs (21 populations of 10, the last only to report the fittest individual), run `--workers` at a time, about 2 to 9 hours with 10 workers. On IDUN, one job per genotype:
+```
+sbatch --cpus-per-task=10 --mem=16G --time=0-12:00:00 idun/run.slurm --evolve d
+```
+Its folder in `results/runs/` holds `individuals.csv` (one row per evaluation), `generations.csv`, `summary.json` (the best individual ever and the final population), the plots, and `evaluations/g<generation>_i<index>/` with each MCTS run. `--replay --name <run folder>/evaluations/g03_i07` replays one of them.
+
 ## Running on IDUN
 
 [IDUN](https://www.hpc.ntnu.no/idun/) is NTNU's computing cluster ([documentation](https://www.hpc.ntnu.no/idun/documentation/)). A single run is no faster there than on a laptop: the time goes into the simulator, which runs on one core, and a GPU does not help. What IDUN gives is many runs at once, e.g. ten solver seeds of the same experiment as one job array. Use the CPU partition (`CPUQ`, the default, at most 30 days per job).

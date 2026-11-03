@@ -8,7 +8,8 @@ import numpy as np
 from plotOutput import finish_figure
 
 from sim.marast.marastPath import REPO_ROOT
-from sim.marast.scenario import build_two_ship_env, get_start_area_center, has_fixed_start, sample_free_start
+from sim.marast.scenario import (build_two_ship_env, get_laursen_start, get_route_bearing, get_start_area_center,
+                                 has_fixed_start, sample_free_start)
 
 from env_wrappers.multiship_env.env import AssetInfo
 
@@ -24,6 +25,9 @@ class MarAstSimInterface:
         - adversary_mode "route": seed in [0,1] -> heading offset on its LOS heading
         - adversary_mode "free": no route. It starts at a random position and heading (from a
           start seed) or at a fixed start, and seed in [0,1] -> turn of its commanded heading
+        - adversary_mode "laursen": as in Laursen's EA-MAST (MAST black-box). No route, a fixed
+          start in his frame (params["laursen"]), and the seed seeds a random generator that
+          draws a desired speed and an absolute desired heading from his disturbance rules
         own_colav "none" turns the own ship's SBMPC off, so it follows its route without evading.
         Swimmers (any number) move on seeded random paths. The own ship's SBMPC avoids them.
         Only own ship vs adversary counts as a collision: a ship that hits a swimmer stops,
@@ -47,12 +51,23 @@ class MarAstSimInterface:
         self.interpolate_distance = params.get("interpolate_closest_distance", False)  # Closest distance also between sim steps
         self.collision_reward = params["collision_reward"]
         self.miss_distance_scale = params["miss_distance_scale"]
-        self.pass_margin = params["pass_margin"]
+        self.miss_distance = params.get("miss_distance", "closest")  # "closest": during the episode. "final": at its end (Laursen)
+        self.pass_margin = params.get("pass_margin")  # None: never ends because the ships have passed (Laursen)
         self.max_sim_time = params["max_sim_time"]
-        self.freeAdversary = params.get("adversary_mode", "route") == "free"
+        adversaryMode = params.get("adversary_mode", "route")
+        self.freeAdversary = adversaryMode in ("free", "laursen")  # No route: steered by its commanded heading
+        self.laursen = adversaryMode == "laursen"
         self.startSeed = None  # Start seed of the current episode. Only used by the free adversary
         self.randomise_start = False
-        if self.freeAdversary:
+        if self.laursen:
+            self.laursenParams = params["laursen"]
+            self.fixedStart = True
+            navigate = self.ownShip.auto_pilot.navigate
+            self.ownRoute = np.column_stack([navigate.north, navigate.east])
+            self.routeBearing = get_route_bearing(self.ownRoute)  # Laursen's "north"
+            self.laursenStart = get_laursen_start(self.laursenParams, self.env.map, self.ownRoute)
+            self.anchor = self.laursenStart[:2]
+        elif self.freeAdversary:
             self.freeParams = params["free_adversary"]
             self.maxTurn = math.radians(self.freeParams["max_turn_deg"])
             self.turnSigma = math.radians(self.freeParams["turn_sigma_deg"])
@@ -71,11 +86,17 @@ class MarAstSimInterface:
         self.reset_sim()
 
     def step(self, actionSeed) -> float:  # return reward
-        p = self._get_transition_probability(actionSeed)
-        if self.freeAdversary:  # The seed turns the adversary, and it holds its new heading
+        if self.laursen:  # The seed draws a desired speed and heading, held until the next action
+            speed, heading, logP = self._draw_disturbance(actionSeed)
+            p = math.exp(logP)
+            self.adversary.desired_speed = max(speed, 0.0)  # MAR-AST's throttle cannot reverse, so a negative speed means stop
+            self.adversary.auto_pilot.commanded_heading = _wrap_to_pi(heading + self.routeBearing)
+        elif self.freeAdversary:  # The seed turns the adversary, and it holds its new heading
+            p = self._get_transition_probability(actionSeed)
             autopilot = self.adversary.auto_pilot
             autopilot.commanded_heading = _wrap_to_pi(autopilot.commanded_heading + self._get_action_from_seed(actionSeed))
         else:
+            p = self._get_transition_probability(actionSeed)
             self.adversary.heading_offset = self._get_action_from_seed(actionSeed)
         for _ in range(self.stepsPerAction):
             self.env.step()
@@ -84,7 +105,10 @@ class MarAstSimInterface:
                 break
         self.actionTrace.append(actionSeed)
         self.lastActionSeed = actionSeed
-        return self.reward(p, self.is_failure_episode(), self.closest_distance, self.sim_in_endstate)
+        return self.reward(p, self.is_failure_episode(), self.get_miss_distance(), self.sim_in_endstate)
+
+    def get_miss_distance(self) -> float:  # d in the reward: the closest distance of the episode, or the distance at its end
+        return self.closest_distance if self.miss_distance == "closest" else self._get_current_distance()
 
     def is_terminal(self) -> bool:
         return self.sim_in_endstate
@@ -123,7 +147,12 @@ class MarAstSimInterface:
         self.collision_happened = False
         self.terminal_reason = None
         self.env.reset(seed=self.params["env_seed"])
-        if self.freeAdversary:
+        if self.laursen:
+            north, east, yaw = self.laursenStart
+            self.adversary.north, self.adversary.east, self.adversary.yaw_angle = np.float64(north), np.float64(east), np.float64(yaw)
+            self.adversary.auto_pilot.commanded_heading = yaw
+            self.adversary.desired_speed = self.params["desired_speed"]  # Until the first action sets it
+        elif self.freeAdversary:
             if self.fixedStart:  # No start seed, so action traces are stored and replayed without one
                 startSeed = None
             elif startSeed is None:  # Same start every episode, or start_seed, start_seed+1, ... if randomised
@@ -156,7 +185,7 @@ class MarAstSimInterface:
     def reward(self, # Reward function.
         p,  # Transition probability
         e,  # An episode accured (the ships collided)
-        d,  # Closest distance between the ships throughout the simulation [m]
+        d,  # Miss distance between the ships [m], see get_miss_distance()
         terminal):  # Simulation has terminated
         if terminal:
             if e:
@@ -195,7 +224,11 @@ class MarAstSimInterface:
         ax.set_aspect("equal")
         startText = ''
         if self.freeAdversary:
-            startText = 'Fixed adversary start. ' if self.fixedStart else f'Adversary start seed {self.startSeed}. '
+            if self.laursen:
+                start = self.laursenParams["start"]
+                startText = f'Laursen start ({round(start["north"], 1)}, {round(start["east"], 1)}, {round(start["heading"], 2)} rad). '
+            else:
+                startText = 'Fixed adversary start. ' if self.fixedStart else f'Adversary start seed {self.startSeed}. '
         ax.set_title(f'Ship paths (o start, x end). {startText}\nEnded by: {self.terminal_reason}')
         ax.set_xlabel("East [m]")
         ax.set_ylabel("North [m]")
@@ -216,7 +249,7 @@ class MarAstSimInterface:
         elif self.ownShip.stop or self.adversary.stop:  # Hit a swimmer, grounding, navigation failure, reached endpoint...
             stopped = self.ownShip if self.ownShip.stop else self.adversary
             self.terminal_reason = f'{stopped.name_tag}: {", ".join(self._stop_reasons(stopped))}'
-        elif distance > self.closest_distance + self.pass_margin:
+        elif self.pass_margin is not None and distance > self.closest_distance + self.pass_margin:
             self.terminal_reason = "ships have passed each other"
         elif self.ownShip.int.time >= self.max_sim_time:
             self.terminal_reason = "max simulation time"
@@ -265,6 +298,25 @@ class MarAstSimInterface:
         if self.lastActionSeed is None:  # "smooth": Same as SimInterface, penalizes change between actions
             return 1
         return 1-abs(actionSeed - self.lastActionSeed)
+
+    def _draw_disturbance(self, actionSeed):
+        ''' Laursen: the seed seeds a random generator (as MAST black-box, where the solver passes
+            a seed and the simulator samples the disturbances with it), which draws a desired speed
+            [m/s] and an absolute desired heading [rad, Laursen's frame] from the normal
+            distributions in laursen.disturbance. Returns (speed, heading, log p), where log p is
+            the sum of the two log densities. A density can be above 1, so log p can be positive.
+        '''
+        rules = self.laursenParams["disturbance"]
+        minStd = self.laursenParams["min_std"]  # He sets a negative std to 0, which has no density
+        rng = np.random.default_rng(int(actionSeed*2**32))
+        logP = 0.0
+        values = []
+        for mean, std in ((rules["speed_mean"], rules["speed_std"]), (rules["heading_mean"], rules["heading_std"])):
+            std = max(std, minStd)
+            value = rng.normal(mean, std)
+            logP += -0.5*((value - mean)/std)**2 - math.log(std*math.sqrt(2*math.pi))
+            values.append(value)
+        return values[0], values[1], logP
 
     def _get_action_from_seed(self, actionSeed):  # Heading offset [rad], or turn [rad] for the free adversary
         return (2*actionSeed - 1) * (self.maxTurn if self.freeAdversary else self.maxOffset)
