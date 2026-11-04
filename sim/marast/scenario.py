@@ -141,6 +141,33 @@ def get_dummy_route(north, east, yaw):  # Two waypoints, the second so far away 
     return np.array([[north, east], [north + farAway*np.cos(yaw), east + farAway*np.sin(yaw)]])
 
 
+def set_steady_engine(ship, speed):
+    ''' Starts the engine as if the ship had been going straight at speed for a long time.
+        MAR-AST starts the propeller at 0 rad/s and the throttle's integrators at its own values,
+        so a ship starting at speed brakes for a few minutes until the engine catches up.
+        Steady state in calm water: thrust equals the surge damping, the shaft torque from the
+        throttle equals the propeller and friction torque, and both PI controllers have zero
+        error, so their integrators alone give the shaft speed and throttle. The values are also
+        written into MAR-AST's reset records, so every episode starts this way.
+    '''
+    machinery = ship.ship_machinery_model
+    thrust = (ship.mass/ship.t_surge + ship.ku*speed)*speed
+    omega = np.sqrt(thrust/(machinery.dp**4*machinery.kt))
+    # Throttle (load) that holds omega: torque_me/r_me + torque_hsg/r_hsg = kp omega^2 + friction
+    loadTorque = machinery.kp*omega**2 + machinery.d_me*omega/machinery.r_me + machinery.d_hsg*omega/machinery.r_hsg
+    torquePerLoad = (machinery.mode.available_propulsion_power_main_engine/machinery.r_me
+                     + machinery.mode.available_propulsion_power_electrical/machinery.r_hsg)/(omega + 0.1)
+    throttle = loadTorque/torquePerLoad
+    torqueCap = machinery.mode.available_propulsion_power_main_engine/5*np.pi/30  # MAR-AST's limit in main_engine_torque()
+    if throttle > 1.1 or throttle*machinery.mode.available_propulsion_power_main_engine/(omega + 0.1) > torqueCap:
+        raise ValueError(f'{ship.name_tag}: the engine cannot hold {speed} m/s steady (throttle {throttle:.2f})')
+    machinery.omega = machinery._initial_parameters["omega"] = float(omega)
+    machinery.d_omega = machinery._initial_parameters["d_omega"] = 0.0
+    controller = ship.throttle_controller
+    for pi, output in ((controller.ship_speed_controller, omega), (controller.shaft_speed_controller, throttle)):
+        pi.error_i = pi._initial_state["error_i"] = float(output/pi.ki)
+
+
 def build_swimmers(params):
     ''' Returns the swimmers described by params["swimmers"], as a list of MovingObjectModel
         (empty if count is 0 or the block is missing). Swimmer i gets seed first_seed + i, so
@@ -308,6 +335,8 @@ def build_two_ship_env(params):
             colav_mode=colav_mode,
             print_status=False
         )
+        if params.get("initial_engine", "stopped") == "steady":  # "stopped": MAR-AST's start, see set_steady_engine
+            set_steady_engine(ship, params["initial_forward_speed"])
         return wrap_asset(ship)
 
     def wrap_asset(model):

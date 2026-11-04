@@ -16,6 +16,8 @@
     "max_sim_time": 6000,
     "desired_speed": 4.5,
     "initial_forward_speed": 4.5,
+    "_initial_engine": "\"steady\": the engine starts as if the ship had been going at initial_forward_speed for a long time. \"stopped\": MAR-AST's start, propeller at 0 rad/s, so both ships brake to about 1.5 m/s over the first 250 s before picking up speed again (all L0 runs before 2026-11-04 used this)",
+    "initial_engine": "steady",
     "_own_route": "Waypoints [north, east] written here, or a route file name in routes/ or MAR-AST's data/route/",
     "_own_colav": "\"sbmpc\": the own ship evades with SBMPC. \"none\": it follows its route without evading, like Brage's straight boat",
     "own_colav": "sbmpc",

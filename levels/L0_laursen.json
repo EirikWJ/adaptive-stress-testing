@@ -18,6 +18,8 @@
     "max_sim_time": 1100,
     "desired_speed": 4.5,
     "initial_forward_speed": 4.5,
+    "_initial_engine": "[ours] \"steady\": the engine starts as if the ship had been going at initial_forward_speed for a long time. \"stopped\": MAR-AST's start, propeller at 0 rad/s, so both ships brake to about 1.5 m/s over the first 250 s before picking up speed again (the runs ea_laursen_d/s/z used this)",
+    "initial_engine": "steady",
     "own_colav": "sbmpc",
     "own_heading_gains": {
         "kp": 1.5,
