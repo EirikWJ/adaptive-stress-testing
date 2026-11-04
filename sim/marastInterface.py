@@ -177,6 +177,7 @@ class MarAstSimInterface:
                 ship.sbmpc.active = False
         self.adversary.heading_offset = 0.0
         self.positionTrace = {"own": [], "adversary": [], "swimmers": [[] for _ in self.swimmers]}  # (north, east) per sim step
+        self.speedTrace = {"own": [], "adversary": []}  # Forward speed [m/s] per sim step, for the plots
         self._record_positions()
         self.closest_distance = self._get_current_distance()
         self.closest_swimmer_distances = [(math.inf, math.inf) for _ in self.swimmers]  # (to own ship, to adversary). Not part of the reward
@@ -195,8 +196,25 @@ class MarAstSimInterface:
         else:
             return math.log(p)
 
-    def plot(self) -> None:
-        fig, ax = plt.subplots()
+    def plot(self) -> None:  # The ship paths of the episode the sim holds, with the speeds over time below
+        fig, (ax, speedAx) = plt.subplots(2, 1, figsize=(9, 10), gridspec_kw={"height_ratios": [3, 1]}, layout="constrained")
+        self.draw_paths(ax)
+        self.draw_speeds(speedAx)
+        finish_figure("ship_paths")
+
+    def get_time_marks(self) -> tuple:
+        # Every how many sim steps a time mark is drawn on the paths, and the interval in seconds: every
+        # 60 s, or a multiple of 60 s that gives at most 30 marks in a long episode
+        timeStep = self.params["time_step"]
+        duration = (len(self.positionTrace["own"]) - 1)*timeStep
+        interval = 60*max(1, math.ceil(duration/(30*60)))
+        return max(1, round(interval/timeStep)), interval
+
+    def draw_paths(self, ax, title = True, legend = True) -> None:
+        ''' The ship paths on the map. Dots on both paths at the same times (every 60 s or more, see
+            get_time_marks): the further apart the dots, the faster the ship. Thin grey lines join
+            where the two ships were at the same time.
+        '''
         self.map_gdfs[2].plot(ax=ax, color="#D8D2C4", zorder=0)  # Land
         for name, ship, color in (("Own ship", self.ownShip, "tab:blue"), ("Adversary ship", self.adversary, "tab:red")):
             trace = np.array(self.positionTrace["own" if ship is self.ownShip else "adversary"])
@@ -214,6 +232,13 @@ class MarAstSimInterface:
             ax.scatter(trace[0, 1], trace[0, 0], color=color, marker="o", zorder=5)
             ax.scatter(trace[-1, 1], trace[-1, 0], color=color, marker="x", zorder=5)
         own, adversary = np.array(self.positionTrace["own"]), np.array(self.positionTrace["adversary"])
+        stepsPerMark, interval = self.get_time_marks()
+        marks = np.arange(0, len(own), stepsPerMark)
+        for i in marks:  # Where both ships were at the same time
+            ax.plot([own[i, 1], adversary[i, 1]], [own[i, 0], adversary[i, 0]], color="gray", linewidth=0.5, alpha=0.4, zorder=1)
+        ax.plot([], [], color="gray", linewidth=0.5, alpha=0.6, label=f'Same time, every {interval} s (further apart dots: faster)')
+        for trace, color in ((own, "tab:blue"), (adversary, "tab:red")):
+            ax.scatter(trace[marks, 1], trace[marks, 0], color=color, s=10, zorder=4)
         closest = int(np.argmin(np.hypot(*(own - adversary).T)))
         ax.plot([own[closest, 1], adversary[closest, 1]], [own[closest, 0], adversary[closest, 0]],
                 color="black", marker=".", label=f'Closest distance ({round(self.closest_distance)} m)')
@@ -229,11 +254,26 @@ class MarAstSimInterface:
                 startText = f'Laursen start ({round(start["north"], 1)}, {round(start["east"], 1)}, {round(start["heading"], 2)} rad). '
             else:
                 startText = 'Fixed adversary start. ' if self.fixedStart else f'Adversary start seed {self.startSeed}. '
-        ax.set_title(f'Ship paths (o start, x end). {startText}\nEnded by: {self.terminal_reason}')
+        if title:
+            ax.set_title(f'Ship paths (o start, x end). {startText}\nEnded by: {self.terminal_reason}')
         ax.set_xlabel("East [m]")
         ax.set_ylabel("North [m]")
-        ax.legend()
-        finish_figure("ship_paths")
+        if legend:
+            ax.legend(fontsize="small")
+
+    def draw_speeds(self, ax) -> None:  # Forward speed of both ships over the episode, and the time of the closest distance
+        time = np.arange(len(self.speedTrace["own"]))*self.params["time_step"]
+        ax.plot(time, self.speedTrace["own"], color="tab:blue", label="Own ship")
+        ax.plot(time, self.speedTrace["adversary"], color="tab:red", label="Adversary ship")
+        own, adversary = np.array(self.positionTrace["own"]), np.array(self.positionTrace["adversary"])
+        closest = int(np.argmin(np.hypot(*(own - adversary).T)))
+        ax.axvline(time[closest], color="black", linestyle="--", linewidth=1,
+                   label="Collision" if self.collision_happened else f'Closest ({round(self.closest_distance)} m)')
+        ax.set_xlabel("Time [s]")
+        ax.set_ylabel("Speed [m/s]")
+        ax.set_ylim(bottom=0)
+        ax.legend(fontsize="small")
+        ax.grid(alpha=0.3)
 
     def _check_endstate(self) -> bool:
         distance = self._get_current_distance()
@@ -267,6 +307,8 @@ class MarAstSimInterface:
     def _record_positions(self) -> None:
         self.positionTrace["own"].append((float(self.ownShip.north), float(self.ownShip.east)))
         self.positionTrace["adversary"].append((float(self.adversary.north), float(self.adversary.east)))
+        self.speedTrace["own"].append(float(self.ownShip.forward_speed))
+        self.speedTrace["adversary"].append(float(self.adversary.forward_speed))
         for swimmer, trace in zip(self.swimmers, self.positionTrace["swimmers"]):
             trace.append((swimmer.north, swimmer.east))
 

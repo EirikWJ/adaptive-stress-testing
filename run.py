@@ -183,6 +183,17 @@ def evolve(genotype,                # "d" (disturbance rules), "s" (start) or "z
     return summary
 
 
+def replot_evolution(name, show_plots = True) -> None:  # Makes the plots of an EA run again, e.g. one copied from IDUN
+    from ea.eaController import EAController
+    resultsDir = RUNS_DIR / name
+    with open(resultsDir / "settings.json") as f:
+        saved = json.load(f)
+    controller = EAController(saved["ea"]["genotype"], saved["params"], saved["ea_params"], saved["solver_settings"], resultsDir,
+                              saved["ea"]["ea_seed"], 1, show_plots)
+    controller.replot()
+    print(f'Plots: {resultsDir}')
+
+
 def get_marast_params(level, random_start = False, start_seed = 0, swimmers = 0, swimmer_seed = 42,
                       own_colav = True, collision_distance = None, min_start_distance = None) -> dict:
     ''' The level's parameter file, with the run options applied '''
@@ -233,7 +244,11 @@ def main_cli(argv = None) -> None:  # Terminal interface for run() and replay(),
     parser.add_argument("--generations", type=int, help="with --evolve: GA iterations (default Laursen's 20)")
     parser.add_argument("--workers", type=int, help="with --evolve: evaluations at the same time (default SLURM_CPUS_PER_TASK or CPUs - 1)")
     parser.add_argument("--resume", metavar="NAME", help="continue the stopped EA run results/runs/NAME after its last finished generation")
+    parser.add_argument("--replot", metavar="NAME", help="make the plots of the EA run results/runs/NAME again (e.g. after copying it from IDUN)")
     args = parser.parse_args(argv)
+    if args.replot:
+        replot_evolution(args.replot, show_plots=not args.no_plots)
+        return
     if args.replay:
         replay(json.loads(args.trace) if args.trace else None, args.start_seed if args.trace else None, args.name)
         return

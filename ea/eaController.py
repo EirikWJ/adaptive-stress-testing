@@ -206,6 +206,13 @@ class EAController:
             json.dump(summary, f, indent=4)
         return summary
 
+    def replot(self) -> None:  # The plots of a finished (or stopped) run again, e.g. one copied from IDUN
+        with open(self.resultsDir / "summary.json") as f:
+            self.bestEver = json.load(f)["best_ever"]
+        for oldPlot in self.resultsDir.glob("[0-9][0-9]_*.png"):  # The numbering can differ, so old plots would be left behind
+            oldPlot.unlink()
+        self._plot()
+
     def _plot(self) -> None:
         # Configured here, since each MCTS run configures the plots for its own folder (in this process when workers is 1)
         plotOutput.configure(self.resultsDir, self.showPlots)
@@ -219,17 +226,73 @@ class EAController:
         plt.title(f'EA-MAST, genotype {self.genotype}')
         plt.legend()
         finish_figure("fitness_over_generations")
+        self._plot_collisions()
+        bounds = self.eaParams["bounds"]
+        geneBounds = {"speed_mean": (bounds["speed_mean_low"], bounds["speed_mean_high"]), "speed_std": (0, None),
+                      "heading_std": (0, None), "heading_mean": (0, 2*math.pi), "heading": (0, 2*math.pi)}
         fig, axes = plt.subplots(len(self.genes), 1, figsize=(8, 2.2*len(self.genes)), sharex=True, layout="constrained")
         for ax, gene in zip(axes, self.genes):
             ax.scatter([row["generation"] for row in rows], [row[gene] for row in rows], c=[row["fitness"] for row in rows], cmap="viridis", s=18)
+            for bound in geneBounds.get(gene, ()):
+                if bound is not None:
+                    ax.axhline(bound, color="gray", linestyle="--", linewidth=1)
             ax.set_ylabel(gene)
-        axes[-1].set_xlabel("Generation (colour: fitness, yellow is best)")
+        axes[-1].set_xlabel("Generation (colour: fitness, yellow is best. Dashed: bounds)")
         fig.suptitle(f'Genes per generation, genotype {self.genotype}')
         finish_figure("genes_over_generations")
         if self.genotype in ("s", "z"):
             self._plot_starts(rows)
         self._plot_best_episode()
+        self._plot_top_individuals(rows)
         plotOutput.configure()
+
+    def _plot_collisions(self) -> None:  # How many individuals found a collision, and how many episodes collided, per generation
+        with open(self.resultsDir / "generations.csv", newline="") as f:
+            generations = list(csv.DictReader(f))
+        x = [int(row["generation"]) for row in generations]
+        fig, (individualsAx, episodesAx) = plt.subplots(2, 1, figsize=(8, 6), sharex=True, layout="constrained")
+        individualsAx.bar(x, [int(row["individuals_with_collision"]) for row in generations], color="tab:green")
+        individualsAx.set_ylim(0, self.eaParams["population_size"])
+        individualsAx.set_ylabel("Individuals with\na collision")
+        episodesAx.bar(x, [int(row["collision_episodes"]) for row in generations], color="tab:purple")
+        episodesAx.set_ylabel("Collision episodes\n(all individuals)")
+        episodesAx.set_xlabel("Generation (the last is the final population)")
+        fig.suptitle(f'Collisions per generation, genotype {self.genotype} '
+                     f'({self.eaParams["mcts_episodes"]} MCTS episodes per individual)')
+        finish_figure("collisions_over_generations")
+
+    def _plot_top_individuals(self, rows, count = 4) -> None:
+        # The best episode of the fittest distinct individuals, side by side, to see whether they collide the same way.
+        # Only individuals whose evaluation folder is here (e.g. not all are copied from IDUN)
+        from sim.marastInterface import MarAstSimInterface
+        chosen, seen = [], set()
+        for row in sorted(rows, key=lambda row: row["fitness"], reverse=True):
+            genes = tuple(round(row[gene], 6) for gene in self.genes)
+            if genes in seen or not (self.resultsDir / row["folder"] / "summary.json").is_file():
+                continue
+            seen.add(genes)
+            chosen.append(row)
+            if len(chosen) == count:
+                break
+        if len(chosen) < 2:
+            return
+        columns = 2
+        fig, axes = plt.subplots(math.ceil(len(chosen)/columns), columns, figsize=(12, 5*math.ceil(len(chosen)/columns)), layout="constrained")
+        for ax, row in zip(np.ravel(axes), chosen):
+            with open(self.resultsDir / row["folder"] / "summary.json") as f:
+                trace = json.load(f)["best"]["trace"]
+            sim = MarAstSimInterface(params=genome.to_params([row[gene] for gene in self.genes], self.genotype, self.baseParams))
+            sim.set_state(trace)
+            sim.draw_paths(ax, title=False, legend=False)
+            geneTexts = [f'{gene} {round(row[gene], 2)}' for gene in self.genes]
+            geneLines = "\n".join(", ".join(geneTexts[i:i + 4]) for i in range(0, len(geneTexts), 4))  # At most 4 genes per line
+            ax.set_title(f'Generation {row["generation"]}, individual {row["index"]}: F = {round(row["fitness"])}\n'
+                         f'{geneLines}\nEnded by: {sim.terminal_reason}', fontsize="small")
+        for ax in np.ravel(axes)[len(chosen):]:
+            ax.set_visible(False)
+        fig.suptitle(f'Best episode of the {len(chosen)} fittest distinct individuals, genotype {self.genotype} (dots every '
+                     f'{sim.get_time_marks()[1]} s: further apart is faster)')
+        finish_figure("top_individuals")
 
     def _plot_starts(self, rows) -> None:  # Every evaluated start in the map, coloured by generation
         from sim.marast.scenario import laursen_to_world
@@ -255,6 +318,9 @@ class EAController:
 
     def _plot_best_episode(self) -> None:  # Replays the best episode of the best individual ever
         from sim.marastInterface import MarAstSimInterface
+        if not (self.resultsDir / self.bestEver["folder"] / "summary.json").is_file():
+            print(f'No replay of the best individual: {self.bestEver["folder"]} is not here')
+            return
         with open(self.resultsDir / self.bestEver["folder"] / "summary.json") as f:
             trace = json.load(f)["best"]["trace"]
         individual = [self.bestEver[gene] for gene in self.genes]
