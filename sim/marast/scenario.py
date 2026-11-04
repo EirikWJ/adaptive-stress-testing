@@ -125,7 +125,8 @@ def get_laursen_start(laursenParams, map_obj, ownRoute):
         min_start_distance (his units) to the own ship's start, or not on open water.
     '''
     start = laursenParams["start"]
-    if np.hypot(start["north"], start["east"]) < laursenParams["min_start_distance"]:
+    # The EA moves a too close start out to exactly min_start_distance, which rounding can make a hair less
+    if np.hypot(start["north"], start["east"]) < laursenParams["min_start_distance"] - 1e-6:
         raise ValueError(f'The Laursen start ({start["north"]}, {start["east"]}) is closer than min_start_distance '
                          f'{laursenParams["min_start_distance"]} to the own ship')
     north, east, yaw = laursen_to_world(laursenParams, ownRoute, start["north"], start["east"], start["heading"])

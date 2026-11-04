@@ -89,7 +89,9 @@ def repair_start(north, east, minDistance, isOnMap) -> tuple:
     if distance < minDistance:
         if distance == 0:  # No direction to move it out along: straight ahead
             north, east, distance = 1.0, 0.0, 1.0
-        north, east, distance = north*minDistance/distance, east*minDistance/distance, minDistance
+        # A hair beyond the minimum, since rounding can put a start moved to exactly minDistance just inside it
+        target = minDistance*(1 + 1e-9)
+        north, east, distance = north*target/distance, east*target/distance, target
     if isOnMap(north, east):
         return north, east
     for shrunk in np.linspace(distance, minDistance, 101)[1:]:  # Towards the own ship in 1 % steps of the way
