@@ -23,6 +23,24 @@ GENERATION_COLUMNS = ("generation", "episodes", "best_fitness", "mean_fitness", 
                       "best_from_sac", "sac_injected", "sac_return", "buffer_size", "gradient_steps", "population_diversity_m",
                       "distinct_scenarios", "seconds")
 
+class StopAfterEpisodes(StopTrainingOnMaxEpisodes):
+    ''' Stops SAC's learn() after maxEpisodes episodes, like SB3's StopTrainingOnMaxEpisodes, but
+        first stores the step that ended the last episode. SB3 checks the callback before it stores
+        a step in the replay buffer, so with StopTrainingOnMaxEpisodes that step (the one with the
+        collision or miss reward) never reaches the buffer, and the next learn() starts from the
+        observation before it. SB3 also skips that step's gradient step: ERLController._train_sac()
+        takes it
+    '''
+
+    def _on_step(self) -> bool:
+        continueTraining = super()._on_step()
+        if not continueTraining:
+            local = self.locals
+            self.model._store_transition(self.model.replay_buffer, local["buffer_actions"], local["new_obs"], local["rewards"],
+                                         local["dones"], local["infos"])
+        return continueTraining
+
+
 class ERLController:
     ''' Evolutionary Reinforcement Learning as an AST solver (papers/erl-ast-spec.md, Khadka &
         Tumer 2018 Algorithm 1). Every generation:
@@ -253,8 +271,10 @@ class ERLController:
         '''
         episodes = min(self.params["sac_episodes_per_gen"], numberOfLoops - len(self.Gs))
         if episodes > 0:
-            self.model.learn(total_timesteps=10**9, callback=StopTrainingOnMaxEpisodes(episodes), reset_num_timesteps=not self.sacLearned)
+            self.model.learn(total_timesteps=10**9, callback=StopAfterEpisodes(episodes), reset_num_timesteps=not self.sacLearned)
             self.sacLearned = True
+            if self.model.num_timesteps > self.model.learning_starts:  # The gradient step SB3 skips when the callback stops learn() (see StopAfterEpisodes)
+                self.model.train(gradient_steps=self.model.gradient_steps, batch_size=self.sacParams["batch_size"])
         if not (self.params["extra_gradient_steps"] and self.sacLearned and self.model.replay_buffer.size() >= self.sacParams["batch_size"]):
             return 0
         self.model.train(gradient_steps=populationSteps, batch_size=self.sacParams["batch_size"])
