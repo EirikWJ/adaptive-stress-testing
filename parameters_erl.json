@@ -14,5 +14,16 @@
     "super_mutation_strength": 10,
     "reset_probability": 0.05,
     "_episodes_per_eval": "Episodes per actor and generation, fitness = their mean return. 1 with a fixed start: the simulators are deterministic, so one episode gives the exact fitness",
-    "episodes_per_eval": 1
+    "episodes_per_eval": 1,
+
+    "_use_sac": "true: ERL, a SAC agent (settings in parameters_sac.json, its seed the run's solver seed) learns from every transition of the population and is copied into it. false: the GA alone (neuroevolution), a baseline without gradients",
+    "use_sac": true,
+    "_sac_episodes_per_gen": "SAC's own exploring episodes every generation (ERL: 1). They count towards n like the population's",
+    "sac_episodes_per_gen": 1,
+    "_extra_gradient_steps": "true: after its own episodes, SAC takes one more gradient step per population step that generation, on the shared buffer, so a generation trains as many steps as it simulated (as ERL). false: SAC trains only during its own episodes",
+    "extra_gradient_steps": true,
+    "_sac_learning_starts": "Replaces learning_starts in parameters_sac.json, which counts only SAC's own steps (not the population's transitions in the buffer) and makes SAC act at random until then. 0: SAC acts with its policy and learns from the first generation, as ERL's RL agent",
+    "sac_learning_starts": 0,
+    "_sync_period": "Every sync_period generations a copy of SAC's actor replaces a new child in the population (ERL: 1 to 10). null: never",
+    "sync_period": 1
 }

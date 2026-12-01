@@ -37,12 +37,12 @@ def run(simulator = "marast",       # "marast" or "brage" (the simple boat simul
         collision_distance = None,  # [m]. None: the level's value (50 m)
         min_start_distance = None,  # [m] from the own ship's start to a random adversary start. None: the level's value (2000 m)
         solver_seed = 0,            # Seeds MCTS and random search (Python's random), SAC (network and exploration) and ERL (population, GA and SAC)
-        evaluate = None,            # SAC with random_start "each": unseen starts to test the trained policy on. None: 20
+        evaluate = None,            # SAC or ERL with random_start "each": unseen starts to test the trained policy (ERL: best actor) on. None: 20
         show_plots = True,          # False: plots are only saved in the run's folder
         name = None):               # Folder name in results/runs/. None: <level>_<solver>_<date>_<time>
     level = _check_options(simulator, solver, n, level, random_start, swimmers, own_colav, collision_distance, min_start_distance, evaluate)
     if evaluate is None:
-        evaluate = 20 if solver == "sac" and random_start == "each" else 0
+        evaluate = 20 if solver in ("sac", "erl") and random_start == "each" else 0
     settings = {"simulator": simulator, "solver": solver, "n": n, "level": level, "random_start": random_start,
                 "start_seed": start_seed, "swimmers": swimmers, "swimmer_seed": swimmer_seed, "own_colav": own_colav,
                 "collision_distance": collision_distance, "min_start_distance": min_start_distance, "solver_seed": solver_seed, "evaluate": evaluate}
@@ -236,7 +236,7 @@ def main_cli(argv = None) -> None:  # Terminal interface for run() and replay(),
     parser.add_argument("--collision-distance", type=float)
     parser.add_argument("--min-start-distance", type=float, help="from the own ship's start to a random adversary start [m] (default the level's, 2000)")
     parser.add_argument("--solver-seed", type=int, default=0)
-    parser.add_argument("--evaluate", type=int, help="SAC with --random-start each: unseen starts to test on (default 20)")
+    parser.add_argument("--evaluate", type=int, help="SAC or ERL with --random-start each: unseen starts to test on (default 20)")
     parser.add_argument("--no-plots", action="store_true", help="only save the plots in the run's folder")
     parser.add_argument("--name", help="the run's folder name in results/runs/ (for --replay: which run, default the latest)")
     parser.add_argument("--replay", action="store_true", help="replay the best trace of a run (or --trace) instead of running")
@@ -289,12 +289,11 @@ def _check_options(simulator, solver, n, level, random_start, swimmers, own_cola
     if level == "L0_laursen" and solver in ("sac", "erl"):
         raise ValueError('L0_laursen turns each action seed into a random generator seed (as MAST), so neighbouring actions give '
                          'unrelated disturbances, which a policy (SAC, ERL) cannot learn from. Use "mcts" (as Laursen) or "random"')
-    if solver == "erl" and random_start == "each":
-        raise ValueError('ERL does not support random_start "each" yet: every actor in a generation must get the same starts')
     if solver == "mcts" and random_start == "each":
         raise ValueError('MCTS needs the same start every iteration, since its tree assumes it. Use random_start "once" or False')
-    if evaluate and not (solver == "sac" and random_start == "each"):
-        raise ValueError('evaluate tests a trained SAC policy on unseen starts, so it needs solver "sac" and random_start "each"')
+    if evaluate and not (solver in ("sac", "erl") and random_start == "each"):
+        raise ValueError('evaluate tests a trained policy (SAC, or the best actor of ERL) on unseen starts, so it needs solver "sac" or "erl" '
+                         'and random_start "each"')
     if swimmers < 0:
         raise ValueError("swimmers cannot be negative")
     return level
