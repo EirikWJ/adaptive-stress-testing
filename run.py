@@ -10,7 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parent
 RUNS_DIR = REPO_ROOT / "results" / "runs"
 LEVELS = ("L0_open_water", "L1_stangvik_local", "L2_stangvik_full",  # Parameter files in levels/
           "L0_laursen")  # L0 set up as Laursen's EA-MAST (MAST): his disturbance model, reward and MCTS settings
-SOLVERS = ("mcts", "sac", "random")
+SOLVERS = ("mcts", "sac", "random", "erl")
 RANDOM_STARTS = (False, "once", "each")
 
 # One entry point for every run:
@@ -24,8 +24,8 @@ RANDOM_STARTS = (False, "once", "each")
 # per training episode), summary.json, the crash states, the plots and (for SAC) the trained model.
 
 def run(simulator = "marast",       # "marast" or "brage" (the simple boat simulator)
-        solver = "mcts",            # "mcts", "sac" or "random" (baseline: random actions)
-        n = 500,                    # Iterations (MCTS) or episodes (SAC, random)
+        solver = "mcts",            # "mcts", "sac", "random" (baseline: random actions) or "erl" (evolutionary RL, see erl/)
+        n = 500,                    # Iterations (MCTS) or episodes (SAC, random, ERL: all episodes of the population count)
         level = None,               # MAR-AST: L0_open_water (default), L1_stangvik_local, L2_stangvik_full, or just "L0", "L1", "L2".
                                     # L0_laursen: Laursen's EA-MAST setup (MCTS or random only, fixed start)
         random_start = False,       # False: the level's fixed adversary start. "once": one random start from start_seed, the
@@ -36,7 +36,7 @@ def run(simulator = "marast",       # "marast" or "brage" (the simple boat simul
         own_colav = True,           # False: the own ship never evades (like Brage's straight boat)
         collision_distance = None,  # [m]. None: the level's value (50 m)
         min_start_distance = None,  # [m] from the own ship's start to a random adversary start. None: the level's value (2000 m)
-        solver_seed = 0,            # Seeds MCTS and random search (Python's random) and SAC (network and exploration)
+        solver_seed = 0,            # Seeds MCTS and random search (Python's random), SAC (network and exploration) and ERL (population, GA and SAC)
         evaluate = None,            # SAC with random_start "each": unseen starts to test the trained policy on. None: 20
         show_plots = True,          # False: plots are only saved in the run's folder
         name = None):               # Folder name in results/runs/. None: <level>_<solver>_<date>_<time>
@@ -81,12 +81,15 @@ def solve(settings, params, resultsDir, show_plots = False):
     elif solver == "sac":
         from sac.sacController import SACController
         controller = SACController(simFactory=simFactory, seed=solver_seed, resultsDir=resultsDir, onEpisodeEnd=log.record)
+    elif solver == "erl":
+        from erl.erlController import ERLController
+        controller = ERLController(simFactory=simFactory, seed=solver_seed, resultsDir=resultsDir, onEpisodeEnd=log.record)
     else:
         from randomsearch.randomSearchController import RandomSearchController
         controller = RandomSearchController(simFactory=simFactory, seed=solver_seed, resultsDir=resultsDir, onEpisodeEnd=log.record)
     try:
         controller.loop(n)  # Also shows the solver's plots
-        if solver == "sac":
+        if solver in ("sac", "erl") and controller.policyState is not None:  # ERL: its best actor
             log.extra["trained_policy"] = _get_policy_summary(controller, simFactory)
         if evaluate > 0:
             log.write_summary("evaluating")
@@ -223,7 +226,7 @@ def main_cli(argv = None) -> None:  # Terminal interface for run() and replay(),
     parser = argparse.ArgumentParser(description="Run a solver on Brage's simulator or MAR-AST, or replay a run")
     parser.add_argument("--sim", default="marast", choices=("marast", "brage"))
     parser.add_argument("--solver", default="mcts", choices=SOLVERS)
-    parser.add_argument("--n", type=int, help="iterations (MCTS) or episodes (SAC, random), default 500. With --evolve: MCTS episodes per evaluation, default 1000")
+    parser.add_argument("--n", type=int, help="iterations (MCTS) or episodes (SAC, random, ERL), default 500. With --evolve: MCTS episodes per evaluation, default 1000")
     parser.add_argument("--level", help="MAR-AST level: L0, L1, L2 or the full name (default L0), or L0_laursen (Laursen's EA-MAST setup)")
     parser.add_argument("--random-start", default="off", choices=("off", "once", "each"))
     parser.add_argument("--start-seed", type=int, default=0)
@@ -283,9 +286,11 @@ def _check_options(simulator, solver, n, level, random_start, swimmers, own_cola
             raise ValueError(f'Brage\'s simulator has no {", ".join(used)}. These options are only for MAR-AST')
     else:
         level = _get_level_name(level)
-    if level == "L0_laursen" and solver == "sac":
+    if level == "L0_laursen" and solver in ("sac", "erl"):
         raise ValueError('L0_laursen turns each action seed into a random generator seed (as MAST), so neighbouring actions give '
-                         'unrelated disturbances, which SAC cannot learn from. Use "mcts" (as Laursen) or "random"')
+                         'unrelated disturbances, which a policy (SAC, ERL) cannot learn from. Use "mcts" (as Laursen) or "random"')
+    if solver == "erl" and random_start == "each":
+        raise ValueError('ERL does not support random_start "each" yet: every actor in a generation must get the same starts')
     if solver == "mcts" and random_start == "each":
         raise ValueError('MCTS needs the same start every iteration, since its tree assumes it. Use random_start "once" or False')
     if evaluate and not (solver == "sac" and random_start == "each"):

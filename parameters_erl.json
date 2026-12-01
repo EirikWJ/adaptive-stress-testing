@@ -1,0 +1,18 @@
+{
+    "_erl": "Evolutionary Reinforcement Learning (Khadka & Tumer 2018, papers/1805.07917v2.pdf), see papers/erl-ast-spec.md. A population of deterministic adversary policies with the SAC actor's architecture (net_arch in parameters_sac.json), evolved by ERL's GA. Every episode counts towards the run's n",
+    "pop_size": 10,
+    "_elites": "The fittest actors kept unchanged every generation (ERL: 10-30 % of the population)",
+    "elites": 1,
+    "tournament_size": 3,
+    "_crossover_probability": "Every non-elite place gets a tournament winner, which receives neurons from a random elite with this probability (ERL's Algorithm 1: always)",
+    "crossover_probability": 1.0,
+    "_mutation": "ERL's Algorithm 3 and its values: a non-elite actor is mutated with mutation_probability; then mutation_fraction of every weight matrix's entries get N(0, (mutation_strength |w|)^2), or with super_mutation_probability N(0, (super_mutation_strength |w|)^2), or with reset_probability a new N(0, 1). super_mutation_strength 10 is the paper's 100 x mutation_strength (the spec first had 10 x, see its Deviations)",
+    "mutation_probability": 0.9,
+    "mutation_fraction": 0.1,
+    "mutation_strength": 0.1,
+    "super_mutation_probability": 0.05,
+    "super_mutation_strength": 10,
+    "reset_probability": 0.05,
+    "_episodes_per_eval": "Episodes per actor and generation, fitness = their mean return. 1 with a fixed start: the simulators are deterministic, so one episode gives the exact fitness",
+    "episodes_per_eval": 1
+}
