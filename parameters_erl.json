@@ -37,6 +37,8 @@
     "real_every": 2,
     "_candidate_extra": "surrogate individual: extra candidates per generation (Wang: as many as the population)",
     "candidate_extra": 10,
+    "_candidate_source": "surrogate individual: what the extra candidates are noisy copies of. sac: SAC's actor (Wang's default). best: the actor with the best real fitness so far (Wang's appendix A, for tasks where the RL agent struggles). The critic is trained on SAC's policy and tends to prefer actors like it, so sac can fill the population with SAC copies",
+    "candidate_source": "sac",
     "_candidate_noise": "surrogate individual: std of the Gaussian noise added to every weight and bias of SAC's actor to make a candidate (Wang: 0.01)",
     "candidate_noise": 0.01
 }

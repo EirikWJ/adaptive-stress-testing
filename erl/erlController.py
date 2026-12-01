@@ -83,6 +83,8 @@ class ERLController:
             raise ValueError("the surrogate is SAC's critic, so it needs use_sac")
         if self.params["surrogate_states"] not in ("memory", "start"):
             raise ValueError('surrogate_states must be "memory" or "start"')
+        if self.params["candidate_source"] not in ("sac", "best"):
+            raise ValueError('candidate_source must be "sac" or "best"')
         if self.surrogate == "generation" and self.params["real_every"] < 2:
             raise ValueError('surrogate "generation" needs real_every >= 2 (1 would be ERL without a surrogate)')
         if seed is not None:
@@ -279,12 +281,15 @@ class ERLController:
 
     def _preselect(self, startSeeds) -> int:
         ''' Wang's individual-based control (Algorithm 3): candidate_extra copies of SAC's actor
-            with noise join the population's non-elite actors, and the surrogate keeps the best of
+            (candidate_source "sac") or of the best actor so far ("best", Wang's appendix A) with
+            noise join the population's non-elite actors, and the surrogate keeps the best of
             them for the places after the elites. Every actor is then evaluated for real. Returns
             how many extra candidates made it into the population
         '''
         elites = self.params["elites"]
-        extras = [self._get_noisy_sac_actor() for _ in range(self.params["candidate_extra"])]
+        fromBest = self.params["candidate_source"] == "best" and self.bestActor is not None
+        parent = self.bestActor if fromBest else self.model.actor
+        extras = [self._get_noisy_copy(parent) for _ in range(self.params["candidate_extra"])]
         candidates = self.population[elites:] + extras
         predicted = self._get_surrogate_fitnesses(candidates, startSeeds)
         if None in predicted:
@@ -294,14 +299,14 @@ class ERLController:
         injectedSlot = len(self.population) - 1 - elites  # Where SAC's injected actor is among the candidates, if it was just injected
         self.sacInjected = self.sacInjected and injectedSlot in keep
         ids = self.actorIds[elites:] + [None]*len(extras)
-        fromSac = self.fromSac[elites:] + [True]*len(extras)
+        fromSac = self.fromSac[elites:] + [self.bestActorFromSac if fromBest else True]*len(extras)
         self.population = self.population[:elites] + [candidates[i] for i in keep]
         self.actorIds = self.actorIds[:elites] + [self._get_actor_id() if ids[i] is None else ids[i] for i in keep]
         self.fromSac = self.fromSac[:elites] + [fromSac[i] for i in keep]
         return int(sum(i >= places for i in keep))
 
-    def _get_noisy_sac_actor(self):  # A copy of SAC's actor with N(0, candidate_noise) added to every weight and bias, drawn from self.rng
-        actor = copy.deepcopy(self.model.actor)
+    def _get_noisy_copy(self, parent):  # A copy of parent with N(0, candidate_noise) added to every weight and bias, drawn from self.rng
+        actor = copy.deepcopy(parent)
         with torch.no_grad():
             for weight, bias in operators.get_neuron_layers(actor):
                 for tensor in (weight, bias):

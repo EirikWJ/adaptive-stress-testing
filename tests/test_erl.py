@@ -20,6 +20,7 @@ import numpy as np
 
 import diversity, plotOutput
 
+from erl import operators
 from erl.erlController import ERLController
 from sim.simInterface import SimInterface
 
@@ -219,7 +220,8 @@ check("identical actors get the same surrogate fitness", len(set(c._get_surrogat
 
 for overrides, message in (({"surrogate": "generation", "use_sac": False}, "a surrogate without SAC"),
                            ({"surrogate": "generation", "real_every": 1}, "real_every 1"),
-                           ({"surrogate": "sometimes"}, "an unknown surrogate")):
+                           ({"surrogate": "sometimes"}, "an unknown surrogate"),
+                           ({"candidate_source": "elsewhere"}, "an unknown candidate_source")):
     try:
         make_controller(**overrides)
         check(f"refuses {message}", False)
@@ -275,6 +277,21 @@ places = c.params["pop_size"] - c.params["elites"]
 check("individual control: no preselection before SAC has trained, then 0 to pop_size - elites extra candidates",
       rows[0]["preselected_extras"] is None and all(0 <= row["preselected_extras"] <= places for row in rows[1:]),
       str([row["preselected_extras"] for row in rows]))
+
+actions = []
+c = make_controller(seed=2, surrogate="individual", candidate_source="best")
+parents = []
+originalNoisyCopy = c._get_noisy_copy
+def noisy_copy_and_check(parent):
+    parents.append(parent is c.bestActor)
+    child = originalNoisyCopy(parent)
+    difference = max(float((a - b).detach().abs().max()) for (a, _), (b, _) in zip(operators.get_neuron_layers(child), operators.get_neuron_layers(parent)))
+    parents[-1] = parents[-1] and 0 < difference < 0.1  # Noise of std 0.01
+    return child
+c._get_noisy_copy = noisy_copy_and_check
+run_quiet(c, 110)
+check("candidate_source best: the extra candidates are noisy copies of the best actor so far", len(parents) > 0 and all(parents),
+      f"{len(parents)} candidates")
 
 
 if "--slow" in sys.argv:
