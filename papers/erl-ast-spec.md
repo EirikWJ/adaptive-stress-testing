@@ -89,14 +89,17 @@ Differences between this spec and the papers, found when planning (2026-12-01), 
 | A | Super-mutation | × 10 strength (std 1·\|w\|) | ERL Alg. 3: N(0, 100·mut_strength), std 10·\|w\| | The paper's, configurable (`super_mutation_strength`) |
 | B | Mutation probability per actor | not given (every non-elite) | ERL: `mutprob` 0.9 per non-elite actor | The paper's, `mutation_probability` 0.9 |
 | C | Crossover partner | not given | ERL: an elite and a tournament-selected actor | The paper's |
-| D | Surrogate fitness | Q(s₀, actor(s₀)) at the start | Wang: mean Q(s, actor(s)) over the latest states in the buffer (evaluation memory) | Both: `surrogate_states` "start" (default) or "memory" |
+| D | Surrogate fitness | Q(s₀, actor(s₀)) at the start | Wang: mean Q(s, actor(s)) over the latest states in the buffer (evaluation memory) | Both: `surrogate_states` "memory" (default) or "start". "start" was the plan, but Q(s₀, a) only judges the first action, since the critic assumes SAC's policy after it. Memory: the latest `surrogate_memory` (5000) states |
 | E | Generation-based control | every `real_every`-th generation real | real with probability λ per generation | The spec's (reproducible) |
-| F | Individual-based control | every offspring gets a surrogate fitness, only the top `real_evals` real | extra candidates (noise on the RL actor), the surrogate keeps the best N−1, plus the elite; all N evaluated for real | The paper's: the spec's version would leave surrogate-only fitnesses in the population |
+| F | Individual-based control | every offspring gets a surrogate fitness, only the top `real_evals` real | extra candidates (noise on the RL actor), the surrogate keeps the best N−1, plus the elite; all N evaluated for real | The paper's: the spec's version would leave surrogate-only fitnesses in the population. Wang's candidate count is ambiguous (a control factor of 1): `candidate_extra` 10 extra candidates, as many as the population, noise std `candidate_noise` 0.01 on every weight and bias. The GA's elites always stay; the surrogate picks among the other actors and the extras. No preselection before SAC has trained once |
 | G | Critic | — | Wang uses DDPG's critic (plain return) | SB3's SAC critic is a soft Q (includes the entropy bonus). Its scale differs, the ranking should not; Spearman measures the ranking |
 | H | Crossover unit | whole neurons (weight row plus bias) | ERL's code crosses weight rows and biases separately | The spec's: a neuron stays whole |
 | I | What is mutated | "each weight tensor" | ERL Alg. 3: the weight matrices | The weight matrices, not the biases. The SB3 actor's `log_std` layer is never crossed or mutated: deterministic actions do not use it |
 | J | SAC's `learning_starts` | check it behaves sensibly | ERL's RL agent learns from the first generation | `sac_learning_starts` 0 in parameters_erl.json replaces parameters_sac.json's 500, which counts only SAC's own steps and would keep SAC acting at random for ~15 generations although the buffer is full of population transitions. The extra gradient steps start once the buffer holds one batch |
 | K | Sync slot | the weakest actor | ERL's code: the slot of the generation's weakest actor, which the GA has just refilled | The last place of the new population, always a new child, never an elite |
+| L | Elite protection (generation-based) | the elite always has a real fitness | Wang: the recorded elite stays in the population after a GA step on predicted fitness | The actor with the best real fitness so far takes the place of the first child after a surrogate generation, if the GA left it out. The fitness plot and the best actor use real generations only |
+| M | Sync with a surrogate | — | Wang: sync only after a real evaluation | The same: no SAC actor is injected after a surrogate generation |
+| N | Surrogate accuracy | Spearman whenever both are known | Wang: Spearman per generation | Logged for every real generation once SAC has trained, also with `surrogate` "off" (the critic's ranking is computed but not used), so ERL runs show whether a surrogate could work |
 
 Also found when checking SB3 2.9.0: `model.train()` needs the logger that the first `learn()`
 sets up; `learning_starts` counts only SAC's own steps, not transitions added by the population;
@@ -126,7 +129,7 @@ and SB3 keeps its last observation between `learn()` calls, so SAC gets its own 
 5. Outputs, diversity measure, plots.
 6. (Later) PDERL operators as options: distillation crossover and proximal (safe) mutation,
    using states from the replay buffer.
-7. (Later) Surrogate-assisted control (Wang et al.), option `surrogate`, off by default:
+7. Surrogate-assisted control (Wang et al.), option `surrogate`, off by default (done, see Deviations D–F, L–N):
    - Surrogate fitness of an actor: SAC's critic, Q(s₀, actor(s₀)) at the start observation s₀
      (mean over the start seeds with `--random-start each`). Use the minimum over SB3's twin critics.
    - `surrogate: "generation"` (their generation-based control): only every `real_every`-th

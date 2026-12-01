@@ -5,6 +5,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+import scipy.stats
 import torch
 
 import diversity
@@ -21,7 +22,8 @@ from sim.simInterface import SimInterface
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GENERATION_COLUMNS = ("generation", "episodes", "best_fitness", "mean_fitness", "worst_fitness", "collisions", "best_actor",
                       "best_from_sac", "sac_injected", "sac_return", "buffer_size", "gradient_steps", "population_diversity_m",
-                      "distinct_scenarios", "seconds")
+                      "distinct_scenarios", "evaluation", "surrogate_spearman", "preselected_extras", "seconds")
+SURROGATES = ("off", "generation", "individual")
 
 class StopAfterEpisodes(StopTrainingOnMaxEpisodes):
     ''' Stops SAC's learn() after maxEpisodes episodes, like SB3's StopTrainingOnMaxEpisodes, but
@@ -52,7 +54,10 @@ class ERLController:
              SB3 takes one gradient step per SAC step, and extra_gradient_steps adds one per
              population step, so a generation trains as many steps as it simulated (as ERL)
           4. every sync_period generations, SAC's actor takes the place of a new child
-        use_sac false leaves out 3 and 4: the GA alone. Every episode, from the population and SAC
+        use_sac false leaves out 3 and 4: the GA alone. surrogate (Wang et al. 2022) lets SAC's
+        critic estimate fitnesses: "generation" skips step 1's episodes in all but every
+        real_every-th generation, "individual" first lets the critic pick which actors run them
+        (see parameters_erl.json). Every episode, from the population and SAC
         alike, counts towards n in loop(n) and is reported to onEpisodeEnd, so episodes.csv and
         summary.json compare directly with the other solvers. Same interface as SACController.
     '''
@@ -71,6 +76,15 @@ class ERLController:
             self.params = json.load(f)
         with open(REPO_ROOT / sacParameterFile) as f:
             self.sacParams = json.load(f)
+        self.surrogate = self.params["surrogate"]
+        if self.surrogate not in SURROGATES:
+            raise ValueError(f'surrogate must be one of {SURROGATES}, not "{self.surrogate}"')
+        if self.surrogate != "off" and not self.params["use_sac"]:
+            raise ValueError("the surrogate is SAC's critic, so it needs use_sac")
+        if self.params["surrogate_states"] not in ("memory", "start"):
+            raise ValueError('surrogate_states must be "memory" or "start"')
+        if self.surrogate == "generation" and self.params["real_every"] < 2:
+            raise ValueError('surrogate "generation" needs real_every >= 2 (1 would be ERL without a surrogate)')
         if seed is not None:
             self.sacParams["seed"] = seed
         seed = self.sacParams["seed"]
@@ -99,8 +113,11 @@ class ERLController:
         self.scenarios = diversity.ScenarioCounter()  # Distinct collision scenarios among all training episodes so far
         self.generationPaths = []  # Paths of the population's episodes this generation (diversity.py)
         self.generationRows = []
-        self.bestActor = None  # Copy of the actor with the highest fitness so far, and its fitness
+        self.bestActor = None  # Copy of the actor with the highest real fitness so far, its fitness, id and lineage
         self.bestActorFitness = -math.inf
+        self.bestActorId = None
+        self.bestActorFromSac = False
+        self.startEnv = None  # surrogate_states "start": a sim of its own to read start observations from, made when needed
         self.policyState = None  # Action trace and reward of the best actor, run once more after training
         self.policyStartSeed = None
         self.policyReward = None
@@ -113,35 +130,39 @@ class ERLController:
             generationStart = datetime.now()
             firstEpisode = len(self.Gs)
             self.generationPaths = []
-            fitnesses = []
-            populationSteps = 0
-            startSeeds = self._get_generation_starts()
-            for actor in self.population:
-                returns = []
-                for startSeed in startSeeds:
-                    if len(self.Gs) >= numberOfLoops:
-                        break
-                    G, steps = self._run_episode(actor, startSeed)
-                    returns.append(G)
-                    populationSteps += steps
-                if len(returns) < len(startSeeds):  # The budget ended inside this generation: no GA step
+            real = self.surrogate != "generation" or generation % self.params["real_every"] == 0
+            startSeeds = self._get_generation_starts() if real or self.params["surrogate_states"] == "start" else None
+            preselectedExtras = None
+            if self.surrogate == "individual" and self.sacLearned:  # Not before the critic has trained
+                preselectedExtras = self._preselect(startSeeds)
+            if real:
+                fitnesses, populationSteps = self._evaluate_population(startSeeds, numberOfLoops)
+                if fitnesses is None:  # The budget ended inside this generation: no GA step
                     break
-                fitnesses.append(float(np.mean(returns)))
-            if len(fitnesses) < len(self.population):
-                break
+                # How well the critic would have ranked this population, also when it is not used (surrogate off)
+                predicted = self._get_surrogate_fitnesses(self.population, startSeeds) if self.sacLearned else None  # Not with an untrained critic
+                spearman = self._get_spearman(fitnesses, predicted)
+            else:  # The critic's estimate instead of episodes
+                fitnesses, populationSteps, spearman = self._get_surrogate_fitnesses(self.population, startSeeds), 0, None
             best = int(np.argmax(fitnesses))
-            if fitnesses[best] > self.bestActorFitness:
+            if real and fitnesses[best] > self.bestActorFitness:
                 self.bestActor, self.bestActorFitness = copy.deepcopy(self.population[best]), fitnesses[best]
+                self.bestActorId, self.bestActorFromSac = self.actorIds[best], self.fromSac[best]
             row = {"collisions": self.collisionFlags[firstEpisode:].count(True), "best_actor": self.actorIds[best],
-                   "best_from_sac": self.fromSac[best], "sac_injected": self.sacInjected}  # The evaluated population, before the GA replaces it
+                   "best_from_sac": self.fromSac[best], "sac_injected": self.sacInjected,  # The evaluated population, before the GA replaces it
+                   "evaluation": "real" if real else "surrogate", "surrogate_spearman": self._round(spearman, 3),
+                   "preselected_extras": preselectedExtras}
             self.population, parents, _ = operators.next_generation(self.population, fitnesses, self.params, self.rng)
             self.actorIds = [self.actorIds[i] if j < self.params["elites"] else self._get_actor_id() for j, i in enumerate(parents)]
             self.fromSac = [self.fromSac[i] for i in parents]
+            if not real:
+                self._protect_elite()
             self.sacInjected = False
             gradientSteps = 0
             if self.params["use_sac"]:
                 gradientSteps = self._train_sac(populationSteps, numberOfLoops)
-                if self.params["sync_period"] and (generation + 1) % self.params["sync_period"] == 0:
+                # Wang: synchronise only after a real evaluation
+                if real and self.params["sync_period"] and (generation + 1) % self.params["sync_period"] == 0:
                     self._inject_sac_actor()
             self._record_generation(generation, fitnesses, row, gradientSteps, (datetime.now() - generationStart).total_seconds())
             generation += 1
@@ -191,6 +212,113 @@ class ERLController:
         seeds = [sim.nextStartSeed + k for k in range(count)]
         sim.nextStartSeed += count
         return seeds
+
+    def _evaluate_population(self, startSeeds, numberOfLoops) -> tuple:
+        ''' Real fitness: every actor runs an episode from each start seed, fitness = their mean
+            return. Returns (fitnesses, population steps), or (None, steps) if the budget ended
+            inside the generation
+        '''
+        fitnesses = []
+        populationSteps = 0
+        for actor in self.population:
+            returns = []
+            for startSeed in startSeeds:
+                if len(self.Gs) >= numberOfLoops:
+                    return None, populationSteps
+                G, steps = self._run_episode(actor, startSeed)
+                returns.append(G)
+                populationSteps += steps
+            fitnesses.append(float(np.mean(returns)))
+        return fitnesses, populationSteps
+
+    def _get_surrogate_fitnesses(self, actors, startSeeds = None) -> list:
+        ''' Wang's critic-based surrogate: an actor's fitness is the mean over the surrogate states
+            of min(Q1, Q2)(s, actor(s)), SAC's twin critics (soft Q values, so on another scale
+            than the returns, see papers/erl-ast-spec.md, Deviations). None for every actor if
+            there are no states yet
+        '''
+        states = self._get_surrogate_states(startSeeds)
+        if states is None:
+            return [None]*len(actors)
+        observations = torch.as_tensor(states)
+        fitnesses = []
+        with torch.no_grad():
+            for actor in actors:
+                q = torch.cat(self.model.critic(observations, actor(observations, deterministic=True)), dim=1)
+                fitnesses.append(float(q.min(dim=1).values.mean()))
+        return fitnesses
+
+    def _get_surrogate_states(self, startSeeds = None):  # (states, observation size) float32 array, or None
+        if self.params["surrogate_states"] == "start":
+            return np.array(self._get_start_observations(startSeeds), dtype=np.float32)
+        buffer = self.model.replay_buffer
+        count = min(self.params["surrogate_memory"], buffer.size())
+        if count == 0:
+            return None
+        latest = (buffer.pos - 1 - np.arange(count)) % buffer.buffer_size  # The buffer is circular: pos is the next place to write
+        return buffer.observations[latest, 0].astype(np.float32)
+
+    def _get_start_observations(self, startSeeds) -> list:
+        # A sim of its own, so that reading the starts changes nothing for the population's episodes
+        if self.startEnv is None:
+            self.startEnv = AstEnv(self.simFactory())
+        observations = []
+        for startSeed in startSeeds or [None]:
+            if startSeed is None:
+                self.startEnv.simInterface.reset_sim()
+            else:
+                self.startEnv.simInterface.reset_sim(startSeed)
+            observations.append(self.startEnv.get_observation())
+        return observations
+
+    @staticmethod
+    def _get_spearman(real, predicted):  # Spearman's rank correlation between real and surrogate fitnesses, None if not defined
+        if predicted is None or None in predicted or len(set(real)) < 2 or len(set(predicted)) < 2:
+            return None
+        return float(scipy.stats.spearmanr(real, predicted).statistic)
+
+    def _preselect(self, startSeeds) -> int:
+        ''' Wang's individual-based control (Algorithm 3): candidate_extra copies of SAC's actor
+            with noise join the population's non-elite actors, and the surrogate keeps the best of
+            them for the places after the elites. Every actor is then evaluated for real. Returns
+            how many extra candidates made it into the population
+        '''
+        elites = self.params["elites"]
+        extras = [self._get_noisy_sac_actor() for _ in range(self.params["candidate_extra"])]
+        candidates = self.population[elites:] + extras
+        predicted = self._get_surrogate_fitnesses(candidates, startSeeds)
+        if None in predicted:
+            return 0
+        places = len(self.population) - elites
+        keep = sorted(np.argsort(-np.array(predicted), kind="stable")[:places])  # In the old order, the extras after the population's actors
+        injectedSlot = len(self.population) - 1 - elites  # Where SAC's injected actor is among the candidates, if it was just injected
+        self.sacInjected = self.sacInjected and injectedSlot in keep
+        ids = self.actorIds[elites:] + [None]*len(extras)
+        fromSac = self.fromSac[elites:] + [True]*len(extras)
+        self.population = self.population[:elites] + [candidates[i] for i in keep]
+        self.actorIds = self.actorIds[:elites] + [self._get_actor_id() if ids[i] is None else ids[i] for i in keep]
+        self.fromSac = self.fromSac[:elites] + [fromSac[i] for i in keep]
+        return int(sum(i >= places for i in keep))
+
+    def _get_noisy_sac_actor(self):  # A copy of SAC's actor with N(0, candidate_noise) added to every weight and bias, drawn from self.rng
+        actor = copy.deepcopy(self.model.actor)
+        with torch.no_grad():
+            for weight, bias in operators.get_neuron_layers(actor):
+                for tensor in (weight, bias):
+                    tensor += torch.as_tensor(self.rng.normal(0, self.params["candidate_noise"], tensor.shape), dtype=tensor.dtype)
+        return actor
+
+    def _protect_elite(self) -> None:
+        ''' Wang's elite protection for generation-based control: after a GA step on surrogate
+            fitnesses, the actor with the best real fitness so far is put back into the population
+            (in the first child's place) if the GA left it out
+        '''
+        if self.bestActor is None or self.bestActorId in self.actorIds:
+            return
+        slot = self.params["elites"]
+        self.population[slot] = copy.deepcopy(self.bestActor)
+        self.actorIds[slot] = self.bestActorId
+        self.fromSac[slot] = self.bestActorFromSac
 
     def _new_actor(self):  # A copy of SAC's actor with new random weights (PyTorch's own initialisation), drawn from self.rng
         actor = copy.deepcopy(self.model.actor)
@@ -275,7 +403,8 @@ class ERLController:
             self.sacLearned = True
             if self.model.num_timesteps > self.model.learning_starts:  # The gradient step SB3 skips when the callback stops learn() (see StopAfterEpisodes)
                 self.model.train(gradient_steps=self.model.gradient_steps, batch_size=self.sacParams["batch_size"])
-        if not (self.params["extra_gradient_steps"] and self.sacLearned and self.model.replay_buffer.size() >= self.sacParams["batch_size"]):
+        if not (self.params["extra_gradient_steps"] and self.sacLearned and populationSteps > 0  # 0 in surrogate generations
+                and self.model.replay_buffer.size() >= self.sacParams["batch_size"]):
             return 0
         self.model.train(gradient_steps=populationSteps, batch_size=self.sacParams["batch_size"])
         return populationSteps
@@ -300,7 +429,8 @@ class ERLController:
                "population_diversity_m": self._round(diversity.mean_pairwise_distance(self.generationPaths), 1),
                "distinct_scenarios": self.scenarios.count(), "seconds": round(seconds, 2)}
         self.generationRows.append(row)
-        print(f'Generation {generation}: best {row["best_fitness"]:.2f}, mean {row["mean_fitness"]:.2f}, '
+        print(f'Generation {generation}' + (" (surrogate)" if row["evaluation"] == "surrogate" else "")
+              + f': best {row["best_fitness"]:.2f}, mean {row["mean_fitness"]:.2f}, '
               f'{row["collisions"]} collisions, {row["episodes"]} episodes'
               + (f', SAC return {row["sac_return"]:.2f}' if row["sac_return"] is not None else ""))
         if self.resultsDir is not None:
@@ -329,12 +459,13 @@ class ERLController:
         printSim.plot()
         if self.generationRows:
             generations = [row["generation"] for row in self.generationRows]
+            realRows = [row for row in self.generationRows if row["evaluation"] == "real"]  # Surrogate fitnesses are Q values, on another scale
             for column, label in (("best_fitness", "Best"), ("mean_fitness", "Mean"), ("worst_fitness", "Worst")):
-                plt.plot(generations, [row[column] for row in self.generationRows], marker=".", label=label)
+                plt.plot([row["generation"] for row in realRows], [row[column] for row in realRows], marker=".", label=label)
             sacReturns = [(row["generation"], row["sac_return"]) for row in self.generationRows if row["sac_return"] is not None]
             if sacReturns:
                 plt.plot(*zip(*sacReturns), linestyle="", marker="x", color="gray", label="SAC's own episode")
-            plt.title("Fitness over generations (ERL population)")
+            plt.title("Fitness over generations (ERL population)" + ("" if len(realRows) == len(generations) else ", real generations"))
             plt.xlabel("Generation")
             plt.ylabel("Fitness (episode return)")
             plt.legend()
@@ -354,6 +485,15 @@ class ERLController:
         plt.ylabel("Total reward")
         plt.legend()
         finish_figure("reward_over_episodes")
+        spearman = [(row["generation"], row["surrogate_spearman"]) for row in self.generationRows if row["surrogate_spearman"] is not None]
+        if spearman:  # After the other plots, so their numbers stay the same
+            plt.plot(*zip(*spearman), marker=".", linestyle="")
+            plt.axhline(0, color="gray", linewidth=0.8)
+            plt.ylim(-1.05, 1.05)
+            plt.title(f'How well SAC\'s critic ranks the population (surrogate {self.surrogate}, states {self.params["surrogate_states"]})')
+            plt.xlabel("Generation (real ones)")
+            plt.ylabel("Spearman correlation, real vs surrogate fitness")
+            finish_figure("surrogate_ranking")
 
     @staticmethod
     def _round(value, digits):  # round() that lets None through

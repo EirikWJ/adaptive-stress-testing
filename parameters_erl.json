@@ -25,5 +25,18 @@
     "_sac_learning_starts": "Replaces learning_starts in parameters_sac.json, which counts only SAC's own steps (not the population's transitions in the buffer) and makes SAC act at random until then. 0: SAC acts with its policy and learns from the first generation, as ERL's RL agent",
     "sac_learning_starts": 0,
     "_sync_period": "Every sync_period generations a copy of SAC's actor replaces a new child in the population (ERL: 1 to 10). null: never",
-    "sync_period": 1
+    "sync_period": 1,
+
+    "_surrogate": "Surrogate-assisted controller (Wang et al. 2022, papers/2201.00129v2.pdf): SAC's critic estimates an actor's fitness without running episodes. Needs use_sac. off: every generation real (ERL). generation: only every real_every-th generation runs episodes, the others get the surrogate fitness, and the best actor of the real ones is kept in the population (elite protection). individual: every generation real, but first extra candidates (SAC's actor with noise) are made and the surrogate picks which of them and the non-elite actors are evaluated (preselection)",
+    "surrogate": "off",
+    "_surrogate_states": "The states the critic scores an actor on: its mean min(Q1, Q2)(s, actor(s)). memory: the latest surrogate_memory states in the replay buffer (Wang's evaluation memory). start: the start state(s) of the generation only. Then Q only judges the actor's first action, since the critic assumes SAC's policy after it",
+    "surrogate_states": "memory",
+    "_surrogate_memory": "States in the evaluation memory (Wang: 50000 MuJoCo steps, about 5 generations)",
+    "surrogate_memory": 5000,
+    "_real_every": "surrogate generation: every real_every-th generation (from generation 0) is evaluated with real episodes (Wang: real with probability 0.4)",
+    "real_every": 2,
+    "_candidate_extra": "surrogate individual: extra candidates per generation (Wang: as many as the population)",
+    "candidate_extra": 10,
+    "_candidate_noise": "surrogate individual: std of the Gaussian noise added to every weight and bias of SAC's actor to make a candidate (Wang: 0.01)",
+    "candidate_noise": 0.01
 }

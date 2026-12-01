@@ -1,5 +1,6 @@
-''' Checks of ERL steps 2-5 (papers/erl-ast-spec.md): SAC with the shared buffer and sync, random
-    starts, and the diversity measures. A plain script (no pytest), run from the repo root:
+''' Checks of ERL steps 2-5 and 7 (papers/erl-ast-spec.md): SAC with the shared buffer and sync,
+    random starts, the diversity measures and the surrogate-assisted controller. A plain script
+    (no pytest), run from the repo root:
 
         uv run python tests/test_erl.py           (Brage's simulator, about a minute)
         uv run python tests/test_erl.py --slow    (also ERL on MAR-AST L0 with random starts, a few minutes more)
@@ -7,7 +8,7 @@
     Prints PASS or FAIL per check and exits with 1 if any failed. The runs it makes through
     main.py are in results/runs/test_erl_*.
 '''
-import contextlib, csv, io, json, subprocess, sys, tempfile
+import contextlib, copy, csv, io, json, subprocess, sys, tempfile
 
 from pathlib import Path
 
@@ -195,6 +196,85 @@ check("the run's folder has the plots, the best actor and the SAC model",
 folder = main_py("--sim", "brage", "--solver", "random", "--n", "30", "--name", "test_erl_random")
 check("the other solvers also write paths.jsonl and the diversity summary (random, 30 episodes)",
       len(open(folder / "paths.jsonl").readlines()) == 30 and "diversity" in json.loads((folder / "summary.json").read_text()))
+
+
+print("--- Step 7: the surrogate-assisted controller")
+actions = []
+runs = {}
+for states in ("memory", "start"):
+    c = make_controller(seed=2, surrogate_states=states)
+    run_quiet(c, 110)
+    runs[states] = c.Gs
+check("surrogate off: computing the critic's ranking (either surrogate_states) does not change the run", runs["memory"] == runs["start"])
+check("surrogate off: Spearman is logged for the real generations once SAC has trained",
+      c.generationRows[0]["surrogate_spearman"] is None and any(row["surrogate_spearman"] is not None for row in c.generationRows[1:]))
+
+c = make_controller(seed=2)
+run_quiet(c, 30)
+buffer = c.model.replay_buffer
+check("evaluation memory: the latest states of the replay buffer, newest first",
+      np.allclose(c._get_surrogate_states()[0], buffer.observations[buffer.pos - 1, 0])
+      and len(c._get_surrogate_states()) == min(c.params["surrogate_memory"], buffer.size()))
+check("identical actors get the same surrogate fitness", len(set(c._get_surrogate_fitnesses([c.population[0], copy.deepcopy(c.population[0])]))) == 1)
+
+for overrides, message in (({"surrogate": "generation", "use_sac": False}, "a surrogate without SAC"),
+                           ({"surrogate": "generation", "real_every": 1}, "real_every 1"),
+                           ({"surrogate": "sometimes"}, "an unknown surrogate")):
+    try:
+        make_controller(**overrides)
+        check(f"refuses {message}", False)
+    except ValueError:
+        check(f"refuses {message}", True)
+
+actions = []
+c = make_controller(seed=2, surrogate="generation", real_every=3)
+protected = []
+originalProtect = c._protect_elite
+def protect_and_check():
+    originalProtect()
+    protected.append(c.bestActorId in c.actorIds)
+c._protect_elite = protect_and_check
+run_quiet(c, 200)
+rows = c.generationRows
+check("generation control: every real_every-th generation real, from generation 0",
+      [row["evaluation"] for row in rows] == ["real" if g % 3 == 0 else "surrogate" for g in range(len(rows))])
+episodesPerGeneration = np.diff([0] + [row["episodes"] for row in rows]).tolist()
+check("generation control: surrogate generations run only SAC's own episode",
+      all(e == (11 if row["evaluation"] == "real" else 1) for e, row in zip(episodesPerGeneration, rows)), str(episodesPerGeneration))
+check("generation control: the best real actor is in the population after every surrogate generation (elite protection)",
+      len(protected) > 0 and all(protected), f"{len(protected)} surrogate generations")
+check("generation control: SAC's actor is injected only after real generations",
+      all(not row["sac_injected"] for g, row in enumerate(rows) if g == 0 or rows[g - 1]["evaluation"] != "real"))
+check("generation control: the best actor is chosen on real fitness only",
+      round(c.bestActorFitness, 4) == max(row["best_fitness"] for row in rows if row["evaluation"] == "real"))
+check("generation control: no Spearman in surrogate generations (no real fitness)",
+      all(row["surrogate_spearman"] is None for row in rows if row["evaluation"] == "surrogate"))
+check("generation control: more generations than ERL for the same episodes", len(rows) > 200 // 11, f"{len(rows)} generations")
+first = c.Gs
+c = make_controller(seed=2, surrogate="generation", real_every=3)
+run_quiet(c, 200)
+check("generation control: the same seed gives the same run", c.Gs == first)
+
+actions = []
+c = make_controller(seed=2, surrogate="individual")
+elitesKept = []
+originalPreselect = c._preselect
+def preselect_and_check(startSeeds):
+    before = [id(actor) for actor in c.population[:c.params["elites"]]]
+    extras = originalPreselect(startSeeds)
+    elitesKept.append(before == [id(actor) for actor in c.population[:c.params["elites"]]] and len(c.population) == c.params["pop_size"]
+                      and len(c.actorIds) == len(c.fromSac) == c.params["pop_size"])
+    return extras
+c._preselect = preselect_and_check
+run_quiet(c, 110)
+rows = c.generationRows
+check("individual control: every generation real, pop_size + SAC's episodes each",
+      all(row["evaluation"] == "real" for row in rows) and [row["episodes"] for row in rows] == [11*(g + 1) for g in range(len(rows))])
+check("individual control: preselection keeps the elites and the population size", len(elitesKept) == len(rows) - 1 and all(elitesKept))
+places = c.params["pop_size"] - c.params["elites"]
+check("individual control: no preselection before SAC has trained, then 0 to pop_size - elites extra candidates",
+      rows[0]["preselected_extras"] is None and all(0 <= row["preselected_extras"] <= places for row in rows[1:]),
+      str([row["preselected_extras"] for row in rows]))
 
 
 if "--slow" in sys.argv:
