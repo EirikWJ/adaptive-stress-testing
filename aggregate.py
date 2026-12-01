@@ -10,9 +10,11 @@ from run import RUNS_DIR
 
 COLUMNS = ("run", "solver", "solver_seed", "status", "episodes", "runtime_h", "collision_episodes", "first_collision_episode",
            "best_reward", "best_closest_distance", "most_likely_collision_log_likelihood",
+           "distinct_collision_scenarios", "collision_path_diversity_m",
            "last_10_percent_mean_reward", "eval_collisions", "eval_starts", "eval_median_closest_distance")
 NUMERIC = ("runtime_h", "collision_episodes", "first_collision_episode", "best_reward", "best_closest_distance",
-           "most_likely_collision_log_likelihood", "last_10_percent_mean_reward", "eval_collisions", "eval_median_closest_distance")
+           "most_likely_collision_log_likelihood", "distinct_collision_scenarios", "collision_path_diversity_m",
+           "last_10_percent_mean_reward", "eval_collisions", "eval_median_closest_distance")
 
 def aggregate(pattern) -> list:
     rows = []
@@ -25,6 +27,7 @@ def aggregate(pattern) -> list:
         with open(runDir / "settings.json") as f:
             settings = json.load(f)["run"]
         first, likely, evaluation = summary["first_collision"], summary.get("most_likely_collision"), summary.get("evaluation")
+        spread = summary.get("diversity") or {}  # Runs from before diversity.py have none
         rows.append({
             "run": runDir.name, "solver": settings["solver"], "solver_seed": settings["solver_seed"], "status": summary["status"],
             "episodes": summary["episodes"], "runtime_h": round(summary["runtime_seconds"]/3600, 2),
@@ -32,6 +35,8 @@ def aggregate(pattern) -> list:
             "first_collision_episode": None if first is None else first["episode"],
             "best_reward": summary["best"]["reward"], "best_closest_distance": summary["best"]["closest_distance"],
             "most_likely_collision_log_likelihood": None if likely is None else likely["log_likelihood"],
+            "distinct_collision_scenarios": spread.get("distinct_collision_scenarios"),
+            "collision_path_diversity_m": spread.get("collision_path_diversity_m"),
             "last_10_percent_mean_reward": summary["progress"]["last_10_percent"]["mean_reward"],
             "eval_collisions": None if evaluation is None else evaluation["collisions"],
             "eval_starts": None if evaluation is None else evaluation["starts"],

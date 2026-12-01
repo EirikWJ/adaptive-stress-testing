@@ -17,12 +17,15 @@ class SimInterface:
         self.actionTrace : List(float) = []
         self.sim_in_endstate : bool = False
         self.lastActionSeed = None
+        self.positionTrace = []
+        self._record_positions()
 
     def step(self, actionSeed) -> Tuple:  # return reward
         action = self._get_action_from_seed(actionSeed)
         p = self._get_transition_probability(actionSeed)
         e, d = self.simWorld.execute_action(action)
         self.actionTrace.append(actionSeed)
+        self._record_positions()
         self.sim_in_endstate = self.simWorld.is_endstate()
         self.lastActionSeed = actionSeed
         return self.reward(p, e, d, self.sim_in_endstate)
@@ -52,6 +55,14 @@ class SimInterface:
         self.actionTrace = []
         self.lastActionSeed = None
         self.simWorld.reset_sim()
+        self.positionTrace = []  # (steerable, straight) positions after every step, from the start
+        self._record_positions()
+
+    def get_relative_path(self) -> List:  # The steerable boat (the adversary) relative to the straight one, in m (100 m per unit, as L0). See diversity.py
+        return [((steerable[0] - straight[0])*100, (steerable[1] - straight[1])*100) for steerable, straight in self.positionTrace]
+
+    def _record_positions(self) -> None:  # Copies, since the boats' positions are changed in place
+        self.positionTrace.append((tuple(self.simWorld.steerable_pos), tuple(self.simWorld.straight_pos)))
 
     def reward(self, # Reward function.
         p,  # Transition probability
