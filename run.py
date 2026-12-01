@@ -39,20 +39,24 @@ def run(simulator = "marast",       # "marast" or "brage" (the simple boat simul
         solver_seed = 0,            # Seeds MCTS and random search (Python's random), SAC (network and exploration) and ERL (population, GA and SAC)
         evaluate = None,            # SAC or ERL with random_start "each": unseen starts to test the trained policy (ERL: best actor) on. None: 20
         show_plots = True,          # False: plots are only saved in the run's folder
-        name = None):               # Folder name in results/runs/. None: <level>_<solver>_<date>_<time>
+        name = None,                # Folder name in results/runs/. None: <level>_<solver>_<date>_<time>
+        erl_params = None):         # ERL: settings that replace parameters_erl.json's, e.g. {"surrogate": "generation"}
+    if erl_params and solver != "erl":
+        raise ValueError("erl_params (--erl) are only for solver erl")
     level = _check_options(simulator, solver, n, level, random_start, swimmers, own_colav, collision_distance, min_start_distance, evaluate)
     if evaluate is None:
         evaluate = 20 if solver in ("sac", "erl") and random_start == "each" else 0
     settings = {"simulator": simulator, "solver": solver, "n": n, "level": level, "random_start": random_start,
                 "start_seed": start_seed, "swimmers": swimmers, "swimmer_seed": swimmer_seed, "own_colav": own_colav,
-                "collision_distance": collision_distance, "min_start_distance": min_start_distance, "solver_seed": solver_seed, "evaluate": evaluate}
+                "collision_distance": collision_distance, "min_start_distance": min_start_distance, "solver_seed": solver_seed, "evaluate": evaluate,
+                "erl_params": erl_params or {}}
     if simulator == "marast":
         params = get_marast_params(level, random_start, start_seed, swimmers, swimmer_seed, own_colav, collision_distance, min_start_distance)
     else:
         with open(REPO_ROOT / "parameters.json") as f:
             params = json.load(f)
     if name is None:
-        name = _get_default_name(simulator, solver, level, solver_seed)
+        name = _get_default_name(simulator, solver + _get_erl_tag(erl_params), level, solver_seed)
     print(f'Run {name}: {solver} on {level if simulator == "marast" else "Brage simulator"}, n = {n}')
     summary, _ = solve(settings, params, RUNS_DIR / name, show_plots)
     _print_summary(name, summary, simulator)
@@ -83,7 +87,8 @@ def solve(settings, params, resultsDir, show_plots = False):
         controller = SACController(simFactory=simFactory, seed=solver_seed, resultsDir=resultsDir, onEpisodeEnd=log.record)
     elif solver == "erl":
         from erl.erlController import ERLController
-        controller = ERLController(simFactory=simFactory, seed=solver_seed, resultsDir=resultsDir, onEpisodeEnd=log.record)
+        controller = ERLController(simFactory=simFactory, seed=solver_seed, resultsDir=resultsDir, onEpisodeEnd=log.record,
+                                   paramOverrides=settings.get("erl_params"))
     else:
         from randomsearch.randomSearchController import RandomSearchController
         controller = RandomSearchController(simFactory=simFactory, seed=solver_seed, resultsDir=resultsDir, onEpisodeEnd=log.record)
@@ -237,6 +242,8 @@ def main_cli(argv = None) -> None:  # Terminal interface for run() and replay(),
     parser.add_argument("--min-start-distance", type=float, help="from the own ship's start to a random adversary start [m] (default the level's, 2000)")
     parser.add_argument("--solver-seed", type=int, default=0)
     parser.add_argument("--evaluate", type=int, help="SAC or ERL with --random-start each: unseen starts to test on (default 20)")
+    parser.add_argument("--erl", action="append", default=[], metavar="KEY=VALUE",
+                        help="ERL: replace a setting of parameters_erl.json, e.g. --erl surrogate=generation --erl use_sac=false (repeatable)")
     parser.add_argument("--no-plots", action="store_true", help="only save the plots in the run's folder")
     parser.add_argument("--name", help="the run's folder name in results/runs/ (for --replay: which run, default the latest)")
     parser.add_argument("--replay", action="store_true", help="replay the best trace of a run (or --trace) instead of running")
@@ -264,7 +271,24 @@ def main_cli(argv = None) -> None:  # Terminal interface for run() and replay(),
         random_start=False if args.random_start == "off" else args.random_start, start_seed=args.start_seed,
         swimmers=args.swimmers, swimmer_seed=args.swimmer_seed, own_colav=not args.no_colav,
         collision_distance=args.collision_distance, min_start_distance=args.min_start_distance, solver_seed=args.solver_seed, evaluate=args.evaluate,
-        show_plots=not args.no_plots, name=args.name)
+        show_plots=not args.no_plots, name=args.name, erl_params=_parse_erl_params(args.erl))
+
+
+def _parse_erl_params(items) -> dict:  # ["surrogate=generation", "use_sac=false"] -> {"surrogate": "generation", "use_sac": False}
+    params = {}
+    for item in items:
+        key, separator, value = item.partition("=")
+        if not separator:
+            raise ValueError(f'--erl takes KEY=VALUE, not {item!r}')
+        try:
+            params[key] = json.loads(value)  # Numbers, true/false, null
+        except json.JSONDecodeError:
+            params[key] = value  # A plain word, e.g. generation
+    return params
+
+
+def _get_erl_tag(erl_params) -> str:  # For the run's folder name, e.g. "-surrogate-generation" for {"surrogate": "generation"}
+    return "".join(f'-{key.replace("_", "")}-{str(value).lower()}' for key, value in (erl_params or {}).items())
 
 
 def _check_options(simulator, solver, n, level, random_start, swimmers, own_colav, collision_distance, min_start_distance, evaluate) -> str:

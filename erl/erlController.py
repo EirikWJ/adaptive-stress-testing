@@ -63,17 +63,22 @@ class ERLController:
     '''
 
     def __init__(self, simFactory = None, parameterFile = "parameters_erl.json", seed = None, resultsDir = None, onEpisodeEnd = None,
-                 sacParameterFile = "parameters_sac.json") -> None:
+                 sacParameterFile = "parameters_sac.json", paramOverrides = None) -> None:
         # seed: the run's solver seed, for the population, the GA and SAC. resultsDir: folder for
         # the crash states, generations.csv, the best actor and the SAC model. None: only the crash
         # states, in the working directory. onEpisodeEnd: called with (sim, G) after every episode,
-        # while the sim still holds it
+        # while the sim still holds it. paramOverrides: settings that replace parameterFile's, e.g.
+        # {"surrogate": "generation"} (run.py's --erl)
         self.onEpisodeEnd = onEpisodeEnd
         if simFactory is None:  # simFactory creates the sim interface to search in, e.g. MarAstSimInterface
             simFactory = SimInterface
         self.simFactory = simFactory
         with open(REPO_ROOT / parameterFile) as f:
             self.params = json.load(f)
+        unknown = [key for key in (paramOverrides or {}) if key not in self.params or key.startswith("_")]
+        if unknown:  # Most likely a typo, which would otherwise run the default silently
+            raise ValueError(f'unknown ERL setting(s) {unknown}. See {parameterFile}')
+        self.params.update(paramOverrides or {})
         with open(REPO_ROOT / sacParameterFile) as f:
             self.sacParams = json.load(f)
         self.surrogate = self.params["surrogate"]
@@ -92,6 +97,9 @@ class ERLController:
         seed = self.sacParams["seed"]
         self.sacParams["learning_starts"] = self.params["sac_learning_starts"]  # See parameters_erl.json
         self.resultsDir = None if resultsDir is None else Path(resultsDir)
+        if self.resultsDir is not None:  # The settings the run actually used, since the parameter files can change later
+            with open(self.resultsDir / "erl_parameters.json", "w") as f:
+                json.dump({"erl": self.params, "sac": self.sacParams}, f, indent=4)
         self.simInterface = simFactory()  # The population's episodes
         self.env = AstEnv(self.simInterface)  # Only for its action <-> seed conversion and observations, no callback
         # SAC gets a sim of its own: SB3 keeps its last observation between learn() calls, so it must
