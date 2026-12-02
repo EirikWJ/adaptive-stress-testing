@@ -11,6 +11,7 @@ RUNS_DIR = REPO_ROOT / "results" / "runs"
 LEVELS = ("L0_open_water", "L1_stangvik_local", "L2_stangvik_full",  # Parameter files in levels/
           "L0_laursen")  # L0 set up as Laursen's EA-MAST (MAST): his disturbance model, reward and MCTS settings
 SOLVERS = ("mcts", "sac", "random", "erl")
+MCTS_KEYS = ("expansion_coefficient", "expansion_exponentioal", "exploration_coefficient")  # What --mcts can set (see mcts/mctsController.py)
 RANDOM_STARTS = (False, "once", "each")
 
 # One entry point for every run:
@@ -40,23 +41,29 @@ def run(simulator = "marast",       # "marast" or "brage" (the simple boat simul
         evaluate = None,            # SAC or ERL with random_start "each": unseen starts to test the trained policy (ERL: best actor) on. None: 20
         show_plots = True,          # False: plots are only saved in the run's folder
         name = None,                # Folder name in results/runs/. None: <level>_<solver>_<date>_<time>
-        erl_params = None):         # ERL: settings that replace parameters_erl.json's, e.g. {"surrogate": "generation"}
+        erl_params = None,          # ERL: settings that replace parameters_erl.json's, e.g. {"surrogate": "generation"}
+        mcts_params = None):        # MCTS: settings that replace the level's (or parameters.json's), e.g. {"exploration_coefficient": 1}
     if erl_params and solver != "erl":
         raise ValueError("erl_params (--erl) are only for solver erl")
+    if mcts_params and solver != "mcts":
+        raise ValueError("mcts_params (--mcts) are only for solver mcts")
+    unknown = sorted(set(mcts_params or {}) - set(MCTS_KEYS))
+    if unknown:
+        raise ValueError(f'unknown MCTS setting(s) {unknown}. --mcts can set {list(MCTS_KEYS)}')
     level = _check_options(simulator, solver, n, level, random_start, swimmers, own_colav, collision_distance, min_start_distance, evaluate)
     if evaluate is None:
         evaluate = 20 if solver in ("sac", "erl") and random_start == "each" else 0
     settings = {"simulator": simulator, "solver": solver, "n": n, "level": level, "random_start": random_start,
                 "start_seed": start_seed, "swimmers": swimmers, "swimmer_seed": swimmer_seed, "own_colav": own_colav,
                 "collision_distance": collision_distance, "min_start_distance": min_start_distance, "solver_seed": solver_seed, "evaluate": evaluate,
-                "erl_params": erl_params or {}}
+                "erl_params": erl_params or {}, "mcts_params": mcts_params or {}}
     if simulator == "marast":
         params = get_marast_params(level, random_start, start_seed, swimmers, swimmer_seed, own_colav, collision_distance, min_start_distance)
     else:
         with open(REPO_ROOT / "parameters.json") as f:
             params = json.load(f)
     if name is None:
-        name = _get_default_name(simulator, solver + _get_erl_tag(erl_params), level, solver_seed)
+        name = _get_default_name(simulator, solver + _get_override_tag(erl_params) + _get_override_tag(mcts_params), level, solver_seed)
     print(f'Run {name}: {solver} on {level if simulator == "marast" else "Brage simulator"}, n = {n}')
     summary, _ = solve(settings, params, RUNS_DIR / name, show_plots)
     _print_summary(name, summary, simulator)
@@ -80,8 +87,8 @@ def solve(settings, params, resultsDir, show_plots = False):
     if solver == "mcts":
         from mcts.mctsController import MCTSController
         random.seed(solver_seed)
-        controller = MCTSController(simFactory=simFactory, resultsDir=resultsDir, onEpisodeEnd=log.record,
-                                    mctsParams=params.get("mcts"))  # The level's own MCTS settings, if it has any
+        mctsParams = {**(params.get("mcts") or {}), **settings.get("mcts_params", {})}  # The level's own MCTS settings, if it has any, then --mcts
+        controller = MCTSController(simFactory=simFactory, resultsDir=resultsDir, onEpisodeEnd=log.record, mctsParams=mctsParams)
     elif solver == "sac":
         from sac.sacController import SACController
         controller = SACController(simFactory=simFactory, seed=solver_seed, resultsDir=resultsDir, onEpisodeEnd=log.record)
@@ -244,6 +251,8 @@ def main_cli(argv = None) -> None:  # Terminal interface for run() and replay(),
     parser.add_argument("--evaluate", type=int, help="SAC or ERL with --random-start each: unseen starts to test on (default 20)")
     parser.add_argument("--erl", action="append", default=[], metavar="KEY=VALUE",
                         help="ERL: replace a setting of parameters_erl.json, e.g. --erl surrogate=generation --erl use_sac=false (repeatable)")
+    parser.add_argument("--mcts", action="append", default=[], metavar="KEY=VALUE",
+                        help=f'MCTS: replace a setting of the level (or parameters.json), one of {", ".join(MCTS_KEYS)}, e.g. --mcts exploration_coefficient=1 (repeatable)')
     parser.add_argument("--no-plots", action="store_true", help="only save the plots in the run's folder")
     parser.add_argument("--name", help="the run's folder name in results/runs/ (for --replay: which run, default the latest)")
     parser.add_argument("--replay", action="store_true", help="replay the best trace of a run (or --trace) instead of running")
@@ -271,15 +280,16 @@ def main_cli(argv = None) -> None:  # Terminal interface for run() and replay(),
         random_start=False if args.random_start == "off" else args.random_start, start_seed=args.start_seed,
         swimmers=args.swimmers, swimmer_seed=args.swimmer_seed, own_colav=not args.no_colav,
         collision_distance=args.collision_distance, min_start_distance=args.min_start_distance, solver_seed=args.solver_seed, evaluate=args.evaluate,
-        show_plots=not args.no_plots, name=args.name, erl_params=_parse_erl_params(args.erl))
+        show_plots=not args.no_plots, name=args.name, erl_params=_parse_overrides(args.erl, "--erl"),
+        mcts_params=_parse_overrides(args.mcts, "--mcts"))
 
 
-def _parse_erl_params(items) -> dict:  # ["surrogate=generation", "use_sac=false"] -> {"surrogate": "generation", "use_sac": False}
+def _parse_overrides(items, option) -> dict:  # ["surrogate=generation", "use_sac=false"] -> {"surrogate": "generation", "use_sac": False}
     params = {}
     for item in items:
         key, separator, value = item.partition("=")
         if not separator:
-            raise ValueError(f'--erl takes KEY=VALUE, not {item!r}')
+            raise ValueError(f'{option} takes KEY=VALUE, not {item!r}')
         try:
             params[key] = json.loads(value)  # Numbers, true/false, null
         except json.JSONDecodeError:
@@ -287,8 +297,8 @@ def _parse_erl_params(items) -> dict:  # ["surrogate=generation", "use_sac=false
     return params
 
 
-def _get_erl_tag(erl_params) -> str:  # For the run's folder name, e.g. "-surrogate-generation" for {"surrogate": "generation"}
-    return "".join(f'-{key.replace("_", "")}-{str(value).lower()}' for key, value in (erl_params or {}).items())
+def _get_override_tag(overrides) -> str:  # For the run's folder name, e.g. "-surrogate-generation" for {"surrogate": "generation"}
+    return "".join(f'-{key.replace("_", "")}-{str(value).lower()}' for key, value in (overrides or {}).items())
 
 
 def _check_options(simulator, solver, n, level, random_start, swimmers, own_colav, collision_distance, min_start_distance, evaluate) -> str:

@@ -271,7 +271,8 @@ class MarAstSimInterface:
                    label="Collision" if self.collision_happened else f'Closest ({round(self.closest_distance)} m)')
         ax.set_xlabel("Time [s]")
         ax.set_ylabel("Speed [m/s]")
-        ax.set_ylim(bottom=0)
+        topSpeed = max(max(self.speedTrace["own"]), max(self.speedTrace["adversary"]))
+        ax.set_ylim(0, 1.1*topSpeed if topSpeed > 0 else 1)  # Not just bottom=0: a constant speed (L0 starts at full speed) lands on the top edge and is hidden
         ax.legend(fontsize="small")
         ax.grid(alpha=0.3)
 
