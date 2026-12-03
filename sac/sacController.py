@@ -16,6 +16,20 @@ from sim.simInterface import SimInterface
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+
+def make_sac(env, params) -> SAC:  # The SAC model with the settings of parameters_sac.json. Also used by ERL (erl/erlController.py)
+    return SAC("MlpPolicy", env,
+               learning_rate=params["learning_rate"],
+               buffer_size=params["buffer_size"],
+               learning_starts=params["learning_starts"],
+               batch_size=params["batch_size"],
+               gamma=params["gamma"],
+               tau=params["tau"],
+               gradient_steps=params["gradient_steps"],
+               policy_kwargs={"net_arch": params["net_arch"]},
+               seed=params["seed"],
+               device="cpu")
+
 class SACController:
 
     def __init__(self, simFactory = None, parameterFile = "parameters_sac.json", seed = None, resultsDir = None, onEpisodeEnd = None) -> None:
@@ -45,17 +59,7 @@ class SACController:
         if self.resultsDir is not None:
             params["model_path"] = self.resultsDir / "sacModel"
         self.env = AstEnv(self.simInterface, self._record_episode)
-        self.model = SAC("MlpPolicy", self.env,
-                         learning_rate=params["learning_rate"],
-                         buffer_size=params["buffer_size"],
-                         learning_starts=params["learning_starts"],
-                         batch_size=params["batch_size"],
-                         gamma=params["gamma"],
-                         tau=params["tau"],
-                         gradient_steps=params["gradient_steps"],
-                         policy_kwargs={"net_arch": params["net_arch"]},
-                         seed=params["seed"],
-                         device="cpu")
+        self.model = make_sac(self.env, params)
 
     def loop(self, numberOfLoops):  # Trains the policy for numberOfLoops episodes. Every episode is one simulation
         timeStart = datetime.now()

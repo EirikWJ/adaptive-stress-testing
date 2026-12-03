@@ -271,7 +271,8 @@ class MarAstSimInterface:
                    label="Collision" if self.collision_happened else f'Closest ({round(self.closest_distance)} m)')
         ax.set_xlabel("Time [s]")
         ax.set_ylabel("Speed [m/s]")
-        ax.set_ylim(bottom=0)
+        topSpeed = max(max(self.speedTrace["own"]), max(self.speedTrace["adversary"]))
+        ax.set_ylim(0, 1.1*topSpeed if topSpeed > 0 else 1)  # Not just bottom=0: a constant speed (L0 starts at full speed) lands on the top edge and is hidden
         ax.legend(fontsize="small")
         ax.grid(alpha=0.3)
 
@@ -303,6 +304,9 @@ class MarAstSimInterface:
             if flag:
                 reasons.append(f'{key} with {", ".join(detail)}' if key == "collision" and detail else key)
         return reasons
+
+    def get_relative_path(self) -> List:  # The adversary's (north, east) relative to the own ship [m], every sim step of the episode. See diversity.py
+        return [(adversary[0] - own[0], adversary[1] - own[1]) for own, adversary in zip(self.positionTrace["own"], self.positionTrace["adversary"])]
 
     def _record_positions(self) -> None:
         self.positionTrace["own"].append((float(self.ownShip.north), float(self.ownShip.east)))

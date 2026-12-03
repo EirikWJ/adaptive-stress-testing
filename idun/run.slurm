@@ -1,11 +1,12 @@
 #!/bin/bash
 # Runs main.py as a Slurm batch job on IDUN. Every argument goes on to main.py. Submit from the
-# repo root, e.g. ten SAC runs with solver seeds 0 to 9:
+# repo root, e.g. ten ERL runs on L1 with solver seeds 0 to 9:
 #   mkdir -p logs
-#   sbatch --array=0-9 idun/run.slurm --solver sac --n 1000 --level L0 --random-start each
+#   sbatch --array=0-9 --job-name=erl-L1 idun/run.slurm --solver erl --level L1 --n 2000
 # In a job array, each task gets --solver-seed <its index>, so the tasks differ only in their
 # seed, and its run folder is results/runs/<level>_<solver>_seed<index>_job<array job id>.
-# The account comes from SBATCH_ACCOUNT (see README), or add --account=<account> to sbatch.
+# The account comes from SBATCH_ACCOUNT (see idun/README.md), or add --account=<account> to sbatch.
+# idun/README.md also has the commands for every experiment of the project.
 # Resources below can be overridden on the sbatch command line, e.g. sbatch --time=0-04:00:00 ...
 #SBATCH --job-name=ast
 #SBATCH --partition=CPUQ

@@ -4,6 +4,8 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+import diversity
+
 REPO_ROOT = Path(__file__).resolve().parent
 EPISODE_COLUMNS = ("episode", "start_seed", "reward", "log_likelihood", "collision", "closest_distance",
                    "terminal_reason", "actions", "seconds", "trace")
@@ -25,6 +27,9 @@ class RunLog:
         self.git = get_git_state()  # At the start, since the code can change while the run goes on
         with open(self.resultsDir / "episodes.csv", "w", newline="") as f:
             csv.writer(f).writerow(EPISODE_COLUMNS)
+        open(self.resultsDir / "paths.jsonl", "w").close()  # Every episode's path, see diversity.py
+        self.collisionPaths = []
+        self.scenarios = diversity.ScenarioCounter()
 
     def record(self, sim, G) -> None:  # Called by the solver when a training episode has ended. sim still holds that episode
         now = datetime.now()
@@ -39,6 +44,13 @@ class RunLog:
         self.rows.append(row)
         with open(self.resultsDir / "episodes.csv", "a", newline="") as f:
             csv.writer(f).writerow([json.dumps(row[column]) if column == "trace" else row[column] for column in EPISODE_COLUMNS])
+        if hasattr(sim, "get_relative_path"):  # The adversary's path relative to the own ship, resampled (diversity.py)
+            path = diversity.resample(sim.get_relative_path())
+            with open(self.resultsDir / "paths.jsonl", "a") as f:
+                f.write(json.dumps({"episode": row["episode"], "collision": row["collision"], "path": path.round(1).tolist()}) + "\n")
+            if row["collision"]:
+                self.collisionPaths.append(path)
+                self.scenarios.add(path)
         if len(self.rows) == self.plannedEpisodes:
             self.write_summary("training done")
         elif len(self.rows) % 50 == 0:  # So a run that is killed still has a recent summary
@@ -66,6 +78,11 @@ class RunLog:
                 "episode": collisions[0]["episode"],
                 "seconds_into_run": round(sum(row["seconds"] for row in rows[:collisions[0]["episode"] + 1]), 1)},
             "terminal_reasons": dict(Counter(row["terminal_reason"] for row in rows).most_common()),
+            # How different the collisions are (diversity.py): scenarios at least threshold_m apart, and the
+            # mean distance between the collision paths (relative to the own ship)
+            "diversity": {"distinct_collision_scenarios": self.scenarios.count(),
+                          "collision_path_diversity_m": diversity.mean_pairwise_distance(self.collisionPaths),
+                          "threshold_m": diversity.SCENARIO_THRESHOLD, "path_points": diversity.PATH_POINTS},
         }
         if rows:
             share = max(1, len(rows)//10)
