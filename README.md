@@ -1,124 +1,169 @@
-# Simple test for using MCTS for finding failure stats in simulator
+# Adaptive stress testing of ship collision avoidance with evolutionary reinforcement learning
 
-Based on the work done by Lee, Ritchie et al. in "Adaptive Stress Testing: Finding Likely Failure Events with Reinforcement Learning". Used as a proof of concept before doing adaptive stress testing of more advanced agents and simulators.
+Code for my specialisation project (TDT4501, NTNU, autumn 2026). It uses *adaptive stress testing* (AST; Lee, Ritchie et al., "Adaptive Stress Testing: Finding Likely Failure Events with Reinforcement Learning") to find likely collisions between an autonomous ship and another vessel. It compares the classic AST solvers (MCTS, and random search as a baseline) with deep reinforcement learning (SAC), *evolutionary reinforcement learning* (ERL; Khadka and Tumer 2018) and a *surrogate-assisted* ERL in which SAC's critic stands in for some of the simulations (Wang et al. 2022).
 
-Simulator is dumb boat going in straight line, while disturbance is steerable boat trying to crash in to the streerable boat. The boats operate in a 100x100 world with a step length of 5.
+## The problem
 
-The MCTS has no knowledge of the workings of the sim-world, and can only pass in a random action-seed and is returned a set of variables to estimate the reward of the current state of the sim-world.
+The system under test is the **own ship**. It follows a fixed route and evades other ships with MAR-AST's collision avoidance (SBMPC). The solver steers an **adversary ship**, and looks for action sequences that make the two ships collide. Each action turns the adversary's commanded heading by up to ±30° and holds it for 120 s. Small turns are more likely than large ones: an action's probability is p = exp(−turn²/2σ²) with σ = 15°. The reward of an episode is
 
-## MCTS
+- the sum of log p over its actions, plus
+- 10 at a collision (the ships come within 50 m of each other), or −(closest distance)/100 m otherwise.
 
-The monte carlo tree search is quite simple, where one loop searches down through the tree, finds a leaf node and does a single rollout from that node. This project is based on pseudocode on page 13 in Lee, Ritchie et al., "Adaptive Stress Testing: Finding Likely Failure Events with Reinforcement Learning"
+So the solver looks for collisions that are both reachable and likely. The solver only steers the adversary. It never sees the own ship's controller, and the own ship's behaviour comes entirely from the simulator.
 
-## Results and effectivity of the model
+![A collision found by ERL + surrogate on L1](figs/l1_collision_path.png?raw=true "Collision on L1")
 
-Using MCTS to search for failure states seems to highly increase the chances of finding them. Through testing, over 500,000 random paths were generated of which none resulted in a crash, while about 70-80% of searches using MCTS with 4000 simulations/rollouts resulted in multiple failure states.
+A collision found by ERL + surrogate on L1. The own ship (blue) follows its route through the fjord and evades twice, as its speed drops show. The adversary (red) starts at the end of the own ship's route and, instead of following it, cuts straight across the fjord to meet the own ship at the route's northern turn. Thin lines join the ships' positions at the same time.
+
+## Simulators and levels
+
+| Name | Option | Description |
+|---|---|---|
+| Brage's simulator | `--sim brage` | A simple 2D world of 100 × 100 units: a boat going straight, and a steerable boat that tries to hit it. Fast; used as a sanity check |
+| L0 open water | `--level L0` | MAR-AST, 10 × 10 km of open water. Brage's world scaled to real ships, with the own ship crossing it and SBMPC |
+| L1 Stangvik local | `--level L1` | MAR-AST on the local Stangvik map (21 × 12 km), own route through the fjord, ships meeting head-on |
+| L2 Stangvik full | `--level L2` | MAR-AST on the full Stangvik map (37 × 17 km) |
+| L0 Laursen | `--level L0_laursen` | Laursen's EA-MAST setup, see below |
+
+The MAR-AST simulator ([Ship in Transit](https://github.com/AndreasKing-Goks/MAR-AST)) is a submodule in `external/MAR-AST`. Each level's settings, such as map, route, start, reward and MCTS settings, are in `levels/<level>.json`. Every value there is commented. By default the adversary starts at a fixed position, and wind, waves and current are off, so an action sequence always replays to the same outcome. `--random-start each` gives a new random start every episode, and `--swimmers N` adds swimmers on random paths.
+
+![A collision path in Brage's simulator](figs/crashPath.png?raw=true "Brage's simulator")
+
+A collision path found by MCTS in Brage's simulator. The steerable boat starts at x = 17, y = 0. Connected dots are positions at the same time step, and the colours show the distance between the boats.
+
+## Solvers
+
+| Solver | Option | Description |
+|---|---|---|
+| MCTS | `--solver mcts` | Monte Carlo tree search with progressive widening, as in Lee et al. Settings in `parameters.json` (`L0_laursen` has its own, in the level's `"mcts"` block) |
+| Random search | `--solver random` | Random actions, as a baseline |
+| SAC | `--solver sac` | Soft actor-critic (Stable-Baselines3). Settings in `parameters_sac.json` |
+| ERL | `--solver erl` | A genetic algorithm (GA) evolves a population of SAC-sized policies, while SAC learns from all of their transitions and is copied into the population. Settings in `parameters_erl.json` |
+| GA only | `--solver erl --erl use_sac=false` | ERL without SAC: neuroevolution, as a baseline |
+| ERL + surrogate | `--solver erl --erl surrogate=generation` | Only every `real_every`-th generation (default 2) is simulated; the others are ranked by SAC's critic |
+
+The policies observe both ships' positions, headings and speeds, the closest distance so far and the adversary's commanded heading. They don't observe the map. The design and the deviations from the papers are documented in `papers/erl-ast-spec.md`.
+
+## Installing
+
+The project uses [uv](https://docs.astral.sh/uv/) and Python 3.11.
+```
+git clone --recurse-submodules https://github.com/EirikWJ/SimpleAST.git
+cd SimpleAST
+uv sync
+```
+After a `git pull`, also run `git submodule update --init`.
+
+## Running
+
+Every run goes through `run()` in `run.py`. From the terminal:
+```
+uv run python main.py --solver erl --level L1 --n 2000                           # ERL, 2000 episodes
+uv run python main.py --solver erl --level L1 --n 2000 --erl surrogate=generation   # ERL + surrogate
+uv run python main.py --solver erl --erl surrogate=generation --erl real_every=3    # Replace any setting of parameters_erl.json
+uv run python main.py --solver mcts --level L2 --mcts exploration_coefficient=32    # Replace an MCTS setting
+uv run python main.py --sim brage --solver sac --n 2000                          # Brage's simulator
+uv run python main.py --replay                                                   # Replay the best result of the latest run
+uv run python main.py --help                                                     # All options
+```
+`--solver-seed` seeds the solver's randomness: network weights, exploration, the GA and the random actions. The scenario itself stays the same, so runs with different seeds repeat the same search problem. `--no-plots` only saves the plots without showing them.
+
+Each run gets a folder in `results/runs/`. It holds:
+- `summary.json`: the first and most likely collision, the number of collisions, the diversity of the collisions, the outcomes, the runtime and the settings;
+- `episodes.csv`: one row per episode;
+- `paths.jsonl`: the adversary's path relative to the own ship, per episode;
+- for ERL, `generations.csv`: fitness, the critic's ranking of the population (Spearman ρ) and diversity per generation;
+- the plots, and the trained models.
+
+## Analysing results
+
+```
+uv run python experiments/compare_solvers.py            # Every job-array run in results/runs/
+uv run python experiments/compare_solvers.py "L1_*"     # Only matching folders
+uv run python aggregate.py "L1_stangvik_local_erl_seed*_job<id>"   # One table over the seeds of one job
+```
+`compare_solvers.py` groups the runs by level and solver over all seeds, then compares the groups in families: the solvers, the surrogate's `real_every`, and the MCTS settings. For each level and family it writes to `results/comparison/`:
+- a summary table;
+- tests: Fisher's exact test on how many runs found a collision, and Mann–Whitney U with Vargha–Delaney A₁₂ on collisions, first collision, log-likelihood and diversity. The p-values are Holm-corrected within the family;
+- plots of cumulative collisions and of how well the critic ranks the population.
+
+Diversity is measured as in `diversity.py`, on the adversary's path relative to the own ship. *Distinct scenarios* counts collision paths more than 200 m from every earlier one. *Path spread* is the mean distance between collision paths.
 
 ### Figures
 
 ----
 
-![Image of a generated, most likely crash path](figs/crashPath.png?raw=true "Crash Path")
+![Solver comparison on L1](figs/l1_solver_comparison.png?raw=true "Solver comparison on L1")
 
-An example of a generated, most likely crash path. Steerable boat starts at x=17, y=0. Connected dots are positions in the same time step, colors indicate distances between boats.
-
-----
-
-![Image of a route with random seed actions](figs/randomPath.png?raw=true "Random path")
-
-An example of a random path without using MCTS.
+The solvers on L1, 20 seeds each with 2000 episodes. Left: cumulative collision episodes (median, with quartiles shaded). Right: the share of runs that have found at least one collision. ERL + surrogate is the only solver that found a collision in every run.
 
 ----
 
-![Reward over time](figs/scoreOverTime.png?raw=true "Reward over time")
+![Distinct collision scenarios over a run](figs/l1_diversity.png?raw=true "Diversity over generations")
 
-An example of the score of each simulation as it develops over time. First crash is found after 717 simulations.
+Diversity in one ERL + surrogate run on L1. Top: the mean distance between the population's paths each generation. Bottom: distinct collision scenarios found so far. The population keeps finding new ways to collide throughout the run.
 
-## Laursen's EA-MAST
+----
 
-A replication, as close as the simulator allows, of the evolutionary AST of T. S. Laursen (MS thesis, NTNU 2024; Laursen and Mengshoel, GECCO '25 Companion): a genetic algorithm whose fitness is a full MCTS run. It has two parts:
+![How well SAC's critic ranks the population](figs/l1_critic_ranking.png?raw=true "Critic ranking")
 
-- **The level `L0_laursen`** (`levels/L0_laursen.json`): his MAST setup on MAR-AST. Every action, the solver's seed draws a desired speed and heading for the adversary from normal distributions (his *disturbance rules*), and p is their density. Reward 10000 at a collision, minus the distance between the ships at the end otherwise, and his MCTS settings (k = 10, alpha = 0.7, c = 1). The start and the rules are in his frame and units (the own ship starts at (0, 0) going "north"), with lengths x 25 for our larger ships.
-- **The GA** (`ea/`, settings in `parameters_ea_laursen.json`): his three genotypes, *d* (disturbance rules), *s* (start) and *z* (both), with population 10, 20 generations, tournament k = 3, uniform crossover, Gaussian mutation (rate 0.1) and generational replacement. Fitness: the sum of the 10 best episode rewards of an MCTS run with 1000 episodes.
+How well SAC's critic ranks the ERL population against the real fitness (Spearman ρ, median over the seeds). The critic ranks badly for the first few generations and then reaches ρ ≈ 0.85. That is what lets the surrogate replace every other generation's simulations.
 
-Every value in both files is marked as his, scaled from his, or ours (not given by him, or impossible to copy). The main things that cannot be copied: his ferry and Zeabuz's collision avoidance (we test MAR-AST's SBMPC, close to his MPC case), reversing (MAR-AST's ships cannot), and his collision region (we use 50 m between the ship centres).
+----
 
-```
-uv run python main.py --level L0_laursen --solver mcts --n 1000       # One fitness evaluation: MCTS on the level's scenario
-uv run python main.py --evolve d                                      # The GA, genotype d (also s or z)
-uv run python main.py --evolve z --population 4 --generations 2 --n 20   # A quick test
-uv run python main.py --resume <run folder>                           # Continue a stopped GA after its last finished generation
-```
+![MCTS settings on L2](figs/l2_mcts_settings.png?raw=true "MCTS settings on L2")
 
-An EA run takes 210 MCTS runs (21 populations of 10, the last only to report the fittest individual), run `--workers` at a time, about 2 to 9 hours with 10 workers. On IDUN, one job per genotype:
-```
-sbatch --cpus-per-task=10 --mem=16G --time=0-12:00:00 idun/run.slurm --evolve d
-```
-Its folder in `results/runs/` holds `individuals.csv` (one row per evaluation), `generations.csv`, `summary.json` (the best individual ever and the final population), the plots, and `evaluations/g<generation>_i<index>/` with each MCTS run. `--replay --name <run folder>/evaluations/g03_i07` replays one of them.
+MCTS with different settings on L2:
+- With c = 1 it exploits: it finds the most collisions, but they are nearly the same collision repeated (2 m spread).
+- With c = 32 or Laursen's settings it hardly reuses the tree. With Laursen's settings it finds its first collision in the same episode as random search on every seed.
 
 ## Running on IDUN
 
-[IDUN](https://www.hpc.ntnu.no/idun/) is NTNU's computing cluster ([documentation](https://www.hpc.ntnu.no/idun/documentation/)). A single run is no faster there than on a laptop: the time goes into the simulator, which runs on one core, and a GPU does not help. What IDUN gives is many runs at once, e.g. ten solver seeds of the same experiment as one job array. Use the CPU partition (`CPUQ`, the default, at most 30 days per job).
+The experiments ran as Slurm job arrays on NTNU's IDUN cluster, one solver seed per array task. [`idun/README.md`](idun/README.md) describes the setup, the exact commands for every experiment, how to follow the jobs, and how to get the results back.
 
-**1. Log in** with your NTNU user name (from outside the NTNU network, connect to the NTNU VPN first):
-```
-ssh <username>@idun-login1.hpc.ntnu.no     # or idun-login2
-```
-The login nodes are for files, installing and submitting jobs. Runs go to the compute nodes through Slurm (steps 5 and 6).
+## Laursen's EA-MAST
 
-**2. Get the code**, with the MAR-AST submodule. Put it in your work directory, which IDUN recommends for job output (1 TB; neither home nor work is backed up, so copy results you want to keep):
-```
-cd /cluster/work/$USER
-git clone --recurse-submodules https://github.com/EirikWJ/SimpleAST.git
-cd SimpleAST
-```
-After a `git pull` later on, also run `git submodule update --init`.
+A replication, as close as the simulator allows, of the evolutionary AST of T. S. Laursen (MS thesis, NTNU 2024; Laursen and Mengshoel, GECCO '25 Companion): a genetic algorithm whose fitness is a full MCTS run.
 
-**3. Install uv and the dependencies** once, on the login node:
-```
-curl -LsSf https://astral.sh/uv/install.sh | sh
-source ~/.bashrc
-uv sync --frozen
-```
-The installer puts the single `uv` program in `~/.local/bin` (IDUN advises against `pip install --user`, so don't install uv that way). uv downloads Python 3.11 itself if needed, and keeps the packages in `.venv/` inside the repo. The first sync takes a while: on Linux, PyTorch from PyPI includes CUDA libraries (several GB), even though only the CPU is used.
+- **The level `L0_laursen`** (`levels/L0_laursen.json`): his MAST setup on MAR-AST. With every action, the solver's seed draws a desired speed and heading for the adversary from normal distributions (his *disturbance rules*), and p is their density. The reward is 10 000 at a collision, and otherwise minus the distance between the ships at the end. It uses his MCTS settings (k = 10, α = 0.7, c = 1).
+- **The GA** (`ea/`, settings in `parameters_ea_laursen.json`) has his three genotypes:
+  - *d*: the disturbance rules;
+  - *s*: the start;
+  - *z*: both.
 
-**4. Set your Slurm account.** List your accounts, and the default one, with:
+  It uses population 10, 20 generations, tournament k = 3, uniform crossover, Gaussian mutation (rate 0.1) and generational replacement. The fitness is the sum of the 10 best episode rewards of an MCTS run with 1000 episodes.
+
+Every value in both files is marked as his, scaled from his, or ours. Some things cannot be copied:
+- his ferry and Zeabuz's collision avoidance (MAR-AST's SBMPC is used instead, which is close to his MPC case);
+- reversing;
+- his collision region.
+
 ```
-sacctmgr show assoc where user=$USER format=account%25
-sacctmgr show user $USER format=defaultaccount
-idun-slurm-quota      # CPU hours used and left this month, per account
-```
-Accounts starting with `share-` have high priority; use one if you have it. Then add the account to `~/.bashrc`, so every `sbatch` uses it:
-```
-echo 'export SBATCH_ACCOUNT=<account>' >> ~/.bashrc && source ~/.bashrc
+uv run python main.py --evolve d                                         # The GA, genotype d (also s or z)
+uv run python main.py --evolve z --population 4 --generations 2 --n 20   # A quick test
+uv run python main.py --resume <run folder>                              # Continue a stopped GA
 ```
 
-**5. Test in an interactive job** before submitting anything long. The `short` partition is meant for this (at most 20 minutes). Don't add `--ntasks` or `--nodes` to `srun ... --pty bash`: IDUN then ends the job after 60 seconds.
+## Repository layout
+
 ```
-srun --account=$SBATCH_ACCOUNT --partition=short --cpus-per-task=2 --time=00:20:00 --pty bash
-MPLBACKEND=Agg uv run --frozen python main.py --solver sac --n 20 --level L0 --random-start each --no-plots
-exit
+main.py, run.py              entry point and command-line options; run(), replay(), evolve()
+levels/                      the MAR-AST levels
+parameters*.json             solver settings (MCTS, SAC, ERL, Laursen's GA) and Brage's simulator
+sim/                         simulator interfaces: Brage's (simInterface.py) and MAR-AST (marastInterface.py, marast/)
+mcts/, randomsearch/, sac/   the AST solvers
+erl/                         ERL, the GA operators and the surrogate-assisted controller
+ea/                          Laursen's EA-MAST
+diversity.py, runLog.py      diversity measures and the per-run log
+experiments/                 analysis scripts (compare_solvers.py)
+aggregate.py                 one table over several runs
+tests/test_erl.py            checks of ERL and the surrogate (uv run python tests/test_erl.py)
+idun/                        Slurm script and IDUN guide
+papers/erl-ast-spec.md       design of the ERL solver
 ```
 
-**6. Submit a job array.** `idun/run.slurm` passes its arguments on to `main.py`, and gives each array task `--solver-seed <task index>`. For ten SAC runs with seeds 0 to 9:
-```
-mkdir -p logs
-sbatch --array=0-9 idun/run.slurm --solver sac --n 1000 --level L0 --random-start each
-```
-Any other run works the same way, e.g. the random-search baseline with `--solver random`. The script asks for 2 cores, 8 GB and 12 hours per task; override on the command line, e.g. `sbatch --time=0-04:00:00 --array=0-9 idun/run.slurm ...`. Each task's hours count against the account's monthly CPU quota (`idun-slurm-quota`). To limit how many tasks run at once, add `%`: `--array=0-49%10` runs at most 10 of the 50 at a time.
+## Acknowledgements
 
-**7. Follow the jobs:** `squeue -u $USER` lists them, `scancel <job id>` stops them. Each task writes its terminal output to `logs/ast_<array job id>_<task>.out` and its results to `results/runs/<level>_<solver>_seed<task>_job<array job id>/`. A task that hits the time limit keeps the summary written so far (`summary.json` has status `training`).
-
-**8. Combine the seeds** into one table, with mean and spread over the runs:
-```
-uv run python aggregate.py "L0_open_water_sac_seed*_job<array job id>"
-```
-It also saves the table as `results/aggregate_<pattern>.csv`.
-
-**9. Copy the results home.** From your own machine:
-```
-scp -r <username>@idun-login1.hpc.ntnu.no:/cluster/work/<username>/SimpleAST/results/runs/<run folder> results/runs/
-```
-Then `uv run python main.py --replay --name <run folder>` shows a run's best result locally.
-
-IDUN asks that any thesis, report or article that used its compute time acknowledges it, and cites: M. Själander, M. Jahre, G. Tufte and N. Reissmann, "EPIC: An Energy-Efficient, High-Performance GPGPU Computing Research Infrastructure", 2019, arXiv:1912.05848 (BibTeX on [hpc.ntnu.no](https://www.hpc.ntnu.no/)).
+- Brage's simulator (`sim/simpleBoatController.py`) comes from the proof-of-concept project this repository started from.
+- MAR-AST is by Andreas King-Goks and colleagues.
+- The experiments used NTNU's IDUN cluster: M. Själander, M. Jahre, G. Tufte and N. Reissmann, "EPIC: An Energy-Efficient, High-Performance GPGPU Computing Research Infrastructure", 2019, arXiv:1912.05848.
