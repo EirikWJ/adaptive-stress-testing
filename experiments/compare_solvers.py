@@ -4,15 +4,17 @@ A run folder is <level>_<solver tag>_seed<i>_job<array job id> (see run.py), e.g
 L1_stangvik_local_erl-surrogate-generation_seed3_job26406992. Runs with the same level and
 solver tag are one group (its seeds). Only finished runs count (summary.json status "finished").
 
-For every level it writes to results/comparison/:
-  summary_<level>.csv     one row per group: mean and std over the seeds
-  tests_<level>.csv       ERL and the surrogate variant against every other group: Mann-Whitney U
-                          (two-sided) with Vargha-Delaney A12 and Holm-corrected p, and Fisher's
-                          exact test on how many runs found a collision
-  curves_<level>.png      cumulative collisions over the episodes (median and quartiles over the
-                          seeds), and the share of runs that have found a collision
-  ranking_<level>.png     how well SAC's critic ranks the ERL population (Spearman rho per generation)
-and prints the tables.
+The groups are split into families (FAMILIES: the solvers, the surrogate's real_every and the MCTS
+settings), each compared on its own. For every level it writes to results/comparison/:
+  summary_<level>.csv             one row per group: mean and std over the seeds
+  tests_<level><family>.csv       the family's baselines against every other group of the family:
+                                  Mann-Whitney U (two-sided) with Vargha-Delaney A12 and Holm-corrected
+                                  p (within the family), and Fisher's exact test on how many runs found
+                                  a collision
+  curves_<level><family>.png      cumulative collisions over the episodes (median and quartiles over
+                                  the seeds), and the share of runs that have found a collision
+  ranking_<level><family>.png     how well SAC's critic ranks the ERL population (Spearman rho per generation)
+(<family> is "" for the solvers, "_realevery" or "_mcts") and prints the tables.
 
 Run from the repo root:  uv run python experiments/compare_solvers.py [pattern]
 pattern: only folders matching this glob, e.g. "L1_*" (default: every job-array run)
@@ -36,11 +38,26 @@ LEVELS = ("L0_open_water", "L1_stangvik_local", "L2_stangvik_full", "L0_laursen"
 FOLDER = re.compile(r"^(?P<level>" + "|".join(LEVELS) + r")_(?P<tag>.+)_seed(?P<seed>\d+)_job(?P<job>\d+)$")
 # Readable names for the solver tags. Other tags (e.g. a sweep) keep their tag as name
 NAMES = {"random": "Random", "mcts": "MCTS", "sac": "SAC", "erl-usesac-false": "GA only", "erl": "ERL",
-         "erl-surrogate-generation": "ERL + surrogate"}
-# Fixed colour per group, never by rank (reference palette, light mode). The main solvers first
-COLOURS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#6250d6", "#008300", "#e34948"]
-MAIN_ORDER = ["ERL + surrogate", "ERL", "GA only", "SAC", "MCTS", "Random"]
-BASELINES = ("ERL + surrogate", "ERL")  # Tested against every other group of the level
+         "erl-surrogate-generation": "ERL + surrogate",
+         "erl-surrogate-generation-realevery-3": "ERL + surrogate, R=3",
+         "erl-surrogate-generation-realevery-4": "ERL + surrogate, R=4",
+         "mcts-explorationcoefficient-1": "MCTS, c=1",
+         "mcts-explorationcoefficient-32": "MCTS, c=32",
+         "mcts-explorationcoefficient-1-expansioncoefficient-10-expansionexponentioal-0.7": "MCTS, Laursen (c=1, k=10, a=0.7)"}
+# Fixed colour per group, never by rank (reference palette, light mode). Groups that share a figure differ
+COLOURS = {"ERL + surrogate": "#2a78d6", "ERL": "#eb6834", "GA only": "#1baf7a", "SAC": "#eda100", "MCTS": "#e87ba4",
+           "Random": "#6250d6", "ERL + surrogate, R=3": "#008300", "ERL + surrogate, R=4": "#e34948",
+           "MCTS, c=1": "#2a78d6", "MCTS, c=32": "#1baf7a", "MCTS, Laursen (c=1, k=10, a=0.7)": "#eda100"}
+OTHER_COLOURS = ["#008300", "#e34948", "#6250d6", "#1baf7a"]
+# Each family is compared on its own: its tests (Holm within the family) and figures. Groups in no family join "solvers".
+# (name, groups in order, baselines tested against every other group of the family, file suffix)
+FAMILIES = (
+    ("solvers", ["ERL + surrogate", "ERL", "GA only", "SAC", "MCTS", "Random"], ("ERL + surrogate", "ERL"), ""),
+    ("real_every (surrogate default R=2; ERL is R=1)", ["ERL + surrogate", "ERL + surrogate, R=3", "ERL + surrogate, R=4", "ERL"],
+     ("ERL + surrogate", "ERL"), "_realevery"),
+    ("MCTS settings (default c=8, k=0.5, a=0.6)", ["MCTS", "MCTS, c=1", "MCTS, c=32", "MCTS, Laursen (c=1, k=10, a=0.7)"],
+     ("MCTS",), "_mcts"),
+)
 METRICS = (  # (key, column title, higher is better)
     ("collisions", "collision episodes", True),
     ("first", "first collision (episode)", False),
@@ -86,12 +103,31 @@ def get_run(runDir, summary) -> dict:
     return run
 
 
-def get_ordered(groups) -> list:  # Main solvers in a fixed order, then the rest by name
-    return [name for name in MAIN_ORDER if name in groups] + sorted(name for name in groups if name not in MAIN_ORDER)
+def get_families(groups) -> list:  # [(name, ordered groups, baselines, suffix)] with at least two groups of the level
+    known = {name for _, members, _, _ in FAMILIES for name in members}
+    others = sorted(name for name in groups if name not in known)
+    solvers = FAMILIES[0][1]
+    families = []
+    for family, members, baselines, suffix in FAMILIES:
+        order = [name for name in members if name in groups] + (others if family == "solvers" else [])
+        if family != "solvers" and all(name in solvers for name in order):
+            continue  # None of the family's own variants ran on this level: the solvers already compare these
+        if len(order) > 1:
+            families.append((family, order, baselines, suffix))
+    return families
+
+
+def get_ordered(groups) -> list:  # Every group once, in family order
+    order = []
+    for _, members, _, _ in get_families(groups):
+        order += [name for name in members if name not in order]
+    return order + sorted(name for name in groups if name not in order)
 
 
 def get_colour(name, order) -> str:
-    return COLOURS[order.index(name) % len(COLOURS)]
+    if name in COLOURS:
+        return COLOURS[name]
+    return OTHER_COLOURS[[n for n in order if n not in COLOURS].index(name) % len(OTHER_COLOURS)]
 
 
 def get_a12(x, y) -> float:  # Vargha-Delaney A12: the probability that a value from x is larger than one from y (ties count half)
@@ -132,11 +168,11 @@ def write_summary(level, groups, order) -> None:
     print_table(f'{level}: mean ± std over the seeds (n = runs with a value, where not all)', columns, rows)
 
 
-def write_tests(level, groups, order) -> None:
+def write_tests(level, groups, family, order, baselines, suffix) -> None:
     tests = []
-    for baseline in (name for name in BASELINES if name in groups):
+    for baseline in (name for name in baselines if name in order):
         for other in order:
-            if other == baseline or (other in BASELINES and BASELINES.index(other) < BASELINES.index(baseline)):
+            if other == baseline or (other in baselines and baselines.index(other) < baselines.index(baseline)):
                 continue  # Each pair once
             x, y = groups[baseline], groups[other]
             foundX, foundY = sum(run["found"] for run in x), sum(run["found"] for run in y)
@@ -154,12 +190,12 @@ def write_tests(level, groups, order) -> None:
         test["significant"] = "*" if adjusted < 0.05 else ""
         test["p"], test["p Holm"] = f'{test["p"]:.4f}', f'{adjusted:.4f}'
     columns = ["pair", "metric", "a", "b", "A12", "p", "p Holm", "significant"]
-    write_csv(OUT_DIR / f'tests_{level}.csv', columns, tests)
-    print_table(f'{level}: tests. a, b: medians (runs with collision: counts). A12: P(a > b). Fisher (runs with collision) and '
-                f'Mann-Whitney U, Holm over the {len(tests)} tests of the level', columns, tests)
+    write_csv(OUT_DIR / f'tests_{level}{suffix}.csv', columns, tests)
+    print_table(f'{level}, {family}: tests. a, b: medians (runs with collision: counts). A12: P(a > b). Fisher (runs with collision) '
+                f'and Mann-Whitney U, Holm over the {len(tests)} tests of the family', columns, tests)
 
 
-def plot_curves(level, groups, order) -> None:
+def plot_curves(level, groups, family, order, suffix) -> None:
     figure, (collisionAxis, foundAxis) = plt.subplots(1, 2, figsize=(12, 4.5))
     for name in order:
         runs = groups[name]
@@ -180,13 +216,13 @@ def plot_curves(level, groups, order) -> None:
         axis.grid(alpha=0.3)
         axis.spines[["top", "right"]].set_visible(False)
     foundAxis.legend(fontsize="small", loc="lower right", frameon=False)
-    figure.suptitle(level)
+    figure.suptitle(f'{level}: {family}')
     figure.tight_layout()
-    figure.savefig(OUT_DIR / f'curves_{level}.png', dpi=150)
+    figure.savefig(OUT_DIR / f'curves_{level}{suffix}.png', dpi=150)
     plt.close(figure)
 
 
-def plot_ranking(level, groups, order) -> None:
+def plot_ranking(level, groups, family, order, suffix) -> None:
     names = [name for name in order if any(run.get("rho") for run in groups[name])]
     if not names:
         return
@@ -203,12 +239,12 @@ def plot_ranking(level, groups, order) -> None:
     axis.set_ylim(-1, 1)
     axis.set_xlabel("Generation")
     axis.set_ylabel("Spearman rho, critic vs real fitness (median over seeds)")
-    axis.set_title(f'{level}: how well SAC\'s critic ranks the population')
+    axis.set_title(f'{level}: how well SAC\'s critic ranks the population\n{family}', fontsize="medium")
     axis.grid(alpha=0.3)
     axis.spines[["top", "right"]].set_visible(False)
     axis.legend(fontsize="small", loc="lower right", frameon=False)
     figure.tight_layout()
-    figure.savefig(OUT_DIR / f'ranking_{level}.png', dpi=150)
+    figure.savefig(OUT_DIR / f'ranking_{level}{suffix}.png', dpi=150)
     plt.close(figure)
 
 
@@ -237,7 +273,8 @@ if __name__ == "__main__":
         groups = levels[level]
         order = get_ordered(groups)
         write_summary(level, groups, order)
-        write_tests(level, groups, order)
-        plot_curves(level, groups, order)
-        plot_ranking(level, groups, order)
+        for family, familyOrder, baselines, suffix in get_families(groups):
+            write_tests(level, groups, family, familyOrder, baselines, suffix)
+            plot_curves(level, groups, family, familyOrder, suffix)
+            plot_ranking(level, groups, family, familyOrder, suffix)
     print(f'\nSaved in {OUT_DIR}')
